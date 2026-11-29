@@ -8,6 +8,7 @@
 // entries, not for static folders under /public. To add work: drop a folder in
 // either place and add a row here.
 export const apps = [
+  { slug: 'bent-bb', title: 'Bent BB', blurb: 'A brick breaker drawn in WebGL. Drag from the triangle to aim, release to fire. Each level adds a ball and a tougher row of bricks.', entry: 'index.html' },
   { slug: 'a2v', title: 'A2V', blurb: 'Audio in, visuals out. It listens to the room, finds the beat, and draws to it. Five scenes borrowed from around the gallery: a pixel grid with a resolution slider, a Perlin flow field, breathing orbs, a paisley spiral and Earthbound style layers. The sound stays on your device.', entry: 'index.html' },
   { slug: 'earthbound-layers', title: 'Earthbound Layers', blurb: 'The battle backgrounds of a 1994 RPG, rebuilt as a fragment shader. Two indexed layers, each with its own rotating palette and its own per scanline distortion, added together and drawn on a 256 by 224 grid. Shuffle deals a new pair. Patterns and palettes are original, not ROM data.', entry: 'index.html' },
   { slug: 'image-tiler', title: 'Image Tiler', blurb: 'Drop in a picture and repeat it into a grid. Set how many across and down, mirror alternate tiles so the seams disappear, stagger the rows like brickwork, then export the whole sheet as one image. Your picture stays on your device.', entry: 'index.html' },
