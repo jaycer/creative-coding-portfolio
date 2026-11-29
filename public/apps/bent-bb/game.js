@@ -1,4 +1,4 @@
-// Brick Breaker: the rules and the physics, with no drawing and no DOM in it.
+// Bent BB: the rules and the physics, with no drawing and no DOM in it.
 //
 // Everything here is in grid units: one unit is one grid pitch, x runs right
 // and y runs DOWN, so row 0 is the top of the field and y = rows is the floor.
@@ -30,6 +30,10 @@ const BORN_TIME = 0.3;
 // A new row holds about this many bricks however wide the grid is, up to 80%
 // full. One ball a round is the same on every screen, so the work a round
 // brings has to be too, or a wide screen is simply a harder game.
+// One new brick in twenty is explosive: twice the number to get through, and
+// when it goes it takes the eight bricks round it along.
+const BOMB_CHANCE = 0.05;
+const BLAST_DELAY = 0.12;              // each ring of a blast goes a beat later
 const ROW_BRICKS = 6.5;
 const ROW_FILL = 0.8;
 // A long volley speeds up, so a ball caught between the ceiling and a 60-hit
@@ -112,14 +116,23 @@ function spawnRow(game) {
   if (!filled.includes(false)) filled[Math.floor(rng() * cols)] = false;
   for (let c = 0; c < cols; c++) {
     if (!filled[c]) continue;
-    game.bricks.push({
-      col: c, row: 1, hits: game.level,
-      flash: 0, hx: 0, hy: 0,
-      dying: false, killer: null, leaving: false, dissolve: 0,
-      born: 0, seed: rng(),
-    });
+    const bomb = rng() < BOMB_CHANCE;
+    addBrick(game, c, 1, game.level * (bomb ? 2 : 1), bomb);
   }
   regrid(game);
+}
+
+export function addBrick(game, col, row, hits, bomb = false) {
+  const brick = {
+    col, row, hits, bomb,
+    made: game.level, // the round it arrived in
+    flash: 0, hx: 0, hy: 0,
+    dying: false, killer: null, leaving: false, dissolve: 0,
+    born: 0, seed: game.rng(),
+  };
+  game.bricks.push(brick);
+  game.grid[row * game.cols + col] = brick;
+  return brick;
 }
 
 function regrid(game) {
@@ -245,13 +258,33 @@ function strike(game, brick, ball, cx, cy) {
   brick.hx = (cx - (brick.col + 0.5)) / (BRICK / 2);
   brick.hy = (cy - (brick.row + 0.5)) / (BRICK / 2);
   game.events.push({ type: 'hit', x: cx, y: cy, hits: brick.hits });
-  if (brick.hits <= 0) {
-    // Out of the way at once, but it stays drawn until the ball that finished
-    // it has left its surface. Then it dissolves.
-    brick.dying = true;
-    brick.killer = ball;
-    game.grid[brick.row * game.cols + brick.col] = null;
-    game.events.push({ type: 'break', x: brick.col + 0.5, y: brick.row + 0.5 });
+  if (brick.hits <= 0) destroy(game, brick, ball, 0);
+}
+
+// Take a brick out of play. One finished by a ball stays drawn until that ball
+// has left its surface, then dissolves; one caught in a blast has no ball to
+// wait for and goes after `delay`. An explosive brick takes the eight round it
+// with it, and any of those that are explosive do the same in turn.
+function destroy(game, brick, ball, delay) {
+  brick.hits = 0;
+  brick.dying = true;
+  game.grid[brick.row * game.cols + brick.col] = null;
+  if (ball) brick.killer = ball;
+  else { brick.leaving = true; brick.dissolve = -delay / DISSOLVE_TIME; }
+  game.events.push({ type: 'break', x: brick.col + 0.5, y: brick.row + 0.5 });
+  if (!brick.bomb) return;
+  game.events.push({ type: 'explode', x: brick.col + 0.5, y: brick.row + 0.5 });
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      const c = brick.col + dc, r = brick.row + dr;
+      if ((!dc && !dr) || c < 0 || c >= game.cols || r < 0 || r >= game.rows) continue;
+      const near = game.grid[r * game.cols + c];
+      if (!near) continue;
+      // It dissolves from the side the blast came from.
+      near.hx = -dc; near.hy = -dr;
+      near.flash = 1;
+      destroy(game, near, null, delay + BLAST_DELAY);
+    }
   }
 }
 

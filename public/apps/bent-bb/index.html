@@ -3,24 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Brick Breaker — Jayce Renner</title>
+    <title>Bent BB — Jayce Renner</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-    <meta name="apple-mobile-web-app-title" content="Brick Breaker" />
+    <meta name="apple-mobile-web-app-title" content="Bent BB" />
     <meta name="description" content="A brick breaker drawn in WebGL. Drag from the triangle to aim, release to fire. Each level adds a ball and a tougher row of bricks." />
     <meta name="theme-color" content="#2b2b2e" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Jayce Renner — Creative Coding" />
-    <meta property="og:title" content="Brick Breaker" />
+    <meta property="og:title" content="Bent BB" />
     <meta property="og:description" content="A brick breaker drawn in WebGL. Drag from the triangle to aim, release to fire. Each level adds a ball and a tougher row of bricks." />
-    <meta property="og:url" content="%SITE_URL%/apps/brick-breaker/" />
-    <meta property="og:image" content="%SITE_URL%/og/brick-breaker.jpg" />
+    <meta property="og:url" content="%SITE_URL%/apps/bent-bb/" />
+    <meta property="og:image" content="%SITE_URL%/og/bent-bb.jpg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Brick Breaker" />
+    <meta name="twitter:title" content="Bent BB" />
     <meta name="twitter:description" content="A brick breaker drawn in WebGL. Drag from the triangle to aim, release to fire. Each level adds a ball and a tougher row of bricks." />
-    <meta name="twitter:image" content="%SITE_URL%/og/brick-breaker.jpg" />
+    <meta name="twitter:image" content="%SITE_URL%/og/bent-bb.jpg" />
     <style>
       :root {
         --bg: #2b2b2e;
@@ -218,6 +218,9 @@
       }
       .sheet .switch input:checked::after { transform: translateX(18px); background: #fff; }
       .sheet .switch input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+      /* The game-over card lets the field it ended on show through. */
+      #over { background: rgba(0,0,0,0.2); }
+      #over .sheet { background: rgba(0,0,0,0.55); }
       .sheet .nogl { color: #ffb4a8; opacity: 1; }
 
       @keyframes scrim-in { from { opacity: 0; } }
@@ -237,14 +240,14 @@
 
     <header class="bar">
       <a class="back" href="../../">← <span class="back-label">Gallery</span></a>
-      <h1>Brick Breaker</h1>
+      <h1>Bent BB</h1>
       <button class="menu push" id="menu-btn" type="button" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false"></button>
     </header>
 
     <div class="scrim" id="scrim" hidden>
       <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
         <div class="sheet-head">
-          <h2 id="sheet-title">Brick Breaker</h2>
+          <h2 id="sheet-title">Bent BB</h2>
           <button class="close" id="close-btn" type="button" aria-label="Close settings">✕</button>
         </div>
         <p class="nogl" id="nogl" hidden>WebGL is not available in this browser.</p>
@@ -258,15 +261,15 @@
 
     <div class="scrim" id="over" hidden>
       <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="over-title">
-        <div class="sheet-head"><h2 id="over-title">Game over</h2></div>
+        <div class="sheet-head"><h2 id="over-title">Game Over</h2></div>
         <p class="stat"><span>Level</span> <b id="over-level">1</b> <span>· Best</span> <b id="over-best">1</b></p>
-        <button class="action" id="again-btn" type="button">Again</button>
+        <button class="action" id="again-btn" type="button">Play Again</button>
       </div>
     </div>
 
     <script src="../shared/autohide.js"></script>
     <script src="../shared/menu-icon.js"></script>
-    <script type="module" src="./brick-breaker.js"></script>
+    <script type="module" src="./bent-bb.js"></script>
     <script src="../shared/build-footer.js"></script>
   </body>
 </html>

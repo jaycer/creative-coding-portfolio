@@ -1,4 +1,4 @@
-// Brick Breaker: the picture and the hands. The rules live in game.js.
+// Bent BB: the picture and the hands. The rules live in game.js.
 //
 // The field (bricks, their numbers, balls, the triangle, the aim) is one WebGL
 // canvas. The frame round it, the score under it and every sheet are DOM,
@@ -15,8 +15,8 @@ const frameEl = $('frame');
 const hudEl = $('hud');
 const hintEl = $('hint');
 const levelEl = $('level');
-const BEST_KEY = 'brick-breaker:best';
-const GRAVITY_KEY = 'brick-breaker:gravity';
+const BEST_KEY = 'bent-bb:best';
+const GRAVITY_KEY = 'bent-bb:gravity';
 const MONO = getComputedStyle(document.documentElement).getPropertyValue('--mono').trim() || 'monospace';
 const BG = [0x2b / 255, 0x2b / 255, 0x2e / 255];
 
@@ -37,16 +37,17 @@ const TO_CLIP = `
   gl_Position = vec4(c.x, -c.y, 0.0, 1.0);
 `;
 
-// A brick: a fill in its own hue, a thin white border, a ripple from where it was last struck,
-// and the dissolve. The dissolve breaks the brick into a 6 by 6 of small
+// A brick: a fill in its own hue, a thin border in a lighter tint of it (two,
+// one inside the other, on an explosive brick), a ripple from where it was
+// last struck, and the dissolve. The dissolve breaks the brick into a 6 by 6 of small
 // squares that shrink to nothing in a wave spreading from the last strike.
 const BRICK_VS = `
-attribute vec2 a_pos; attribute vec2 a_uv; attribute vec4 a_fx; attribute vec2 a_misc; attribute vec3 a_tint;
+attribute vec2 a_pos; attribute vec2 a_uv; attribute vec4 a_fx; attribute vec3 a_misc; attribute vec3 a_tint; attribute vec3 a_edge;
 uniform vec2 u_res;
-varying vec2 v_uv; varying vec4 v_fx; varying vec2 v_misc; varying vec3 v_tint;
-void main() { v_uv = a_uv; v_fx = a_fx; v_misc = a_misc; v_tint = a_tint; ${TO_CLIP} }`;
+varying vec2 v_uv; varying vec4 v_fx; varying vec3 v_misc; varying vec3 v_tint; varying vec3 v_edge;
+void main() { v_uv = a_uv; v_fx = a_fx; v_misc = a_misc; v_tint = a_tint; v_edge = a_edge; ${TO_CLIP} }`;
 const BRICK_FS = `${HEAD}
-varying vec2 v_uv; varying vec4 v_fx; varying vec2 v_misc; varying vec3 v_tint;
+varying vec2 v_uv; varying vec4 v_fx; varying vec3 v_misc; varying vec3 v_tint; varying vec3 v_edge;
 uniform float u_bw;  // border width, in uv (the brick is -1..1)
 uniform float u_aa;  // one device pixel, in uv
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -59,7 +60,10 @@ void main() {
   float ring = (1.0 - flash) * 2.4;
   float ripple = smoothstep(0.16, 0.0, abs(distance(uv, hit) - ring)) * flash;
   vec3 col = v_tint + vec3(ripple * 0.5 + flash * 0.08);
-  col = mix(col, vec3(1.0), border);
+  // The second line of an explosive brick, two border widths in from the first.
+  float inner = smoothstep(u_bw * 3.0 - u_aa * 0.5, u_bw * 3.0 + u_aa * 0.5, edge)
+    * (1.0 - smoothstep(u_bw * 4.0 - u_aa * 0.5, u_bw * 4.0 + u_aa * 0.5, edge));
+  col = mix(col, v_edge, max(border, inner * v_misc.z));
   float a = 1.0;
   if (gone > 0.0) {
     const float N = 6.0;
@@ -76,7 +80,7 @@ void main() {
     float m = max(abs(f.x), abs(f.y));
     a = 1.0 - smoothstep(size - aa, size, m);
     float line = smoothstep(size - lw - aa, size - lw, m) * min(1.0, p * 6.0);
-    col = mix(col, vec3(1.0), line);
+    col = mix(col, v_edge, line);
   }
   a *= v_misc.y;
   gl_FragColor = vec4(col * a, a);
@@ -84,14 +88,14 @@ void main() {
 
 // The numbers: quads out of a digit atlas drawn from the page's own font.
 const TEXT_VS = `
-attribute vec2 a_pos; attribute vec2 a_uv; attribute float a_alpha;
+attribute vec2 a_pos; attribute vec2 a_uv; attribute vec4 a_col;
 uniform vec2 u_res;
-varying vec2 v_uv; varying float v_alpha;
-void main() { v_uv = a_uv; v_alpha = a_alpha; ${TO_CLIP} }`;
+varying vec2 v_uv; varying vec4 v_col;
+void main() { v_uv = a_uv; v_col = a_col; ${TO_CLIP} }`;
 const TEXT_FS = `${HEAD}
-varying vec2 v_uv; varying float v_alpha;
+varying vec2 v_uv; varying vec4 v_col;
 uniform sampler2D u_tex;
-void main() { gl_FragColor = texture2D(u_tex, v_uv) * v_alpha; }`;
+void main() { gl_FragColor = texture2D(u_tex, v_uv).a * vec4(v_col.rgb, 1.0) * v_col.a; }`;
 
 // Balls, their trails, the aim dots and the drag handle are all one shape: a
 // capsule from a to b, which is a disc when a and b are the same point. It can
@@ -189,8 +193,8 @@ function flush(prog, mode = gl.TRIANGLES) {
 
 let bricksP, textP, shapeP, flatP, atlasTex;
 if (gl) {
-  bricksP = program(BRICK_VS, BRICK_FS, [['a_pos', 2], ['a_uv', 2], ['a_fx', 4], ['a_misc', 2], ['a_tint', 3]]);
-  textP = program(TEXT_VS, TEXT_FS, [['a_pos', 2], ['a_uv', 2], ['a_alpha', 1]]);
+  bricksP = program(BRICK_VS, BRICK_FS, [['a_pos', 2], ['a_uv', 2], ['a_fx', 4], ['a_misc', 3], ['a_tint', 3], ['a_edge', 3]]);
+  textP = program(TEXT_VS, TEXT_FS, [['a_pos', 2], ['a_uv', 2], ['a_col', 4]]);
   shapeP = program(SHAPE_VS, SHAPE_FS, [['a_pos', 2], ['a_ab', 4], ['a_shape', 4], ['a_col', 4]]);
   flatP = program(FLAT_VS, FLAT_FS, [['a_pos', 2]]);
   atlasTex = gl.createTexture();
@@ -301,23 +305,26 @@ const X = (gx) => field.x + gx * field.cell;
 const Y = (gy) => field.y + gy * field.cell;
 const WHITE = [1, 1, 1];
 
-// A brick's color. The hue is set by how far down the field it is and by how
-// much of the current level's count it still carries: a fresh brick at the top
-// is blue-violet, a worn one beside it is nearer green, and every brick runs
-// through to red as it nears the player's row, whatever its number.
-function tint(row, hits) {
-  const depth = Math.min(1, Math.max(0, (row - 1) / Math.max(1, game.rows - 3)));
-  const share = Math.min(1, Math.max(1, hits) / game.level);
-  const hue = (1 - depth) * (170 + 80 * share);
-  // HSL to RGB at a fixed saturation and a dark lightness, so the white
-  // border and number stay the brightest things on the brick.
-  const sat = 0.7, light = 0.3;
+// A brick's colors. The hue is set by how far down the field it is and by how
+// much of its full count it still carries: a fresh brick at the top is
+// blue-violet, a worn one beside it is nearer green, and every brick runs
+// through to red as it nears the player's row, whatever its number. The fill
+// is a dark shade of that hue; the border and the number are a light tint of
+// the same one.
+function hsl(hue, sat, light) {
   const a = sat * Math.min(light, 1 - light);
   const f = (n) => {
     const k = (n + hue / 30) % 12;
     return light - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
   };
   return [f(0), f(8), f(4)];
+}
+function colors(row, brick) {
+  const depth = Math.min(1, Math.max(0, (row - 1) / Math.max(1, game.rows - 3)));
+  const full = game.level * (brick.bomb ? 2 : 1);
+  const share = Math.min(1, Math.max(1, brick.hits) / full);
+  const hue = (1 - depth) * (170 + 80 * share);
+  return { fill: hsl(hue, 0.7, 0.3), edge: hsl(hue, 0.9, 0.8) };
 }
 
 // A capsule from (ax, ay) to (bx, by), all in CSS pixels.
@@ -344,9 +351,10 @@ function draw() {
     const x0 = Math.round(X(b.col + GAP / 2));
     const row = b.row - (b.dying ? 0 : lift);
     const y0 = Math.round(Y(row + GAP / 2));
+    const { fill, edge } = colors(row, b);
     quad(bricksP, x0, y0, x0 + side, y0 + side,
       (u, v) => [u * 2 - 1, v * 2 - 1],
-      [b.flash, b.dissolve, b.hx, b.hy, b.seed, b.born, ...tint(row, b.hits)]);
+      [b.flash, b.dissolve, b.hx, b.hy, b.seed, b.born, b.bomb ? 1 : 0, ...fill, ...edge]);
     if (b.hits <= 0) continue;
     const text = String(b.hits);
     // Up to three digits at full size; anything longer is squeezed to fit.
@@ -358,7 +366,7 @@ function draw() {
     for (const ch of text) {
       const d = ch.charCodeAt(0) - 48;
       quad(textP, tx, k === 1 ? Math.round(ty) : ty, tx + w, (k === 1 ? Math.round(ty) : ty) + h,
-        (u, v) => [(d + u) / 10, v], [b.born]);
+        (u, v) => [(d + u) / 10, v], [...edge, b.born]);
       tx += w;
     }
   }
@@ -535,7 +543,7 @@ newGame();
 requestAnimationFrame((t) => { last = t; tick(t); });
 
 // A handle for the headless harness and the console. Not used by the page.
-window.brickBreaker = {
+window.bentBB = {
   get game() { return game; },
   get field() { return field; },
   set paused(v) { paused = !!v; },

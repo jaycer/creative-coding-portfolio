@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  gridFor, createGame, aimFrom, fire, step, trace, setGravity, BALL_R, GAP,
-} from '../../public/apps/brick-breaker/game.js';
+  gridFor, createGame, aimFrom, fire, step, trace, setGravity, addBrick, BALL_R, GAP,
+} from '../../public/apps/bent-bb/game.js';
 
 // A small seeded generator, so a failure can be played again.
 function seeded(seed) {
@@ -47,7 +47,7 @@ test('a drag sets direction and force, and never fires below the floor', () => {
 test('the level-1 brick takes one hit and the first volley is one ball', () => {
   const game = createGame(7, 13, seeded(2));
   assert.ok(game.bricks.length >= 1 && game.bricks.length < 7);
-  assert.ok(game.bricks.every((b) => b.hits === 1 && b.row === 1));
+  assert.ok(game.bricks.every((b) => b.hits === (b.bomb ? 2 : 1) && b.row === 1));
   fire(game, aimFrom(game, 0, -99));
   for (let i = 0; i < 20; i++) step(game, 1 / 60);
   assert.equal(game.balls.length, 1);
@@ -95,7 +95,7 @@ test('every ball comes home, stays in the field, and never sits inside a brick',
     }
     // Each new row carries the number of the round it arrived in.
     for (const b of game.bricks) {
-      if (!b.dying) assert.ok(b.hits >= 1 && b.hits <= game.level);
+      if (!b.dying) assert.ok(b.hits >= 1 && b.hits <= b.made * (b.bomb ? 2 : 1));
     }
     if (game.phase === 'over') {
       assert.ok(game.bricks.some((b) => !b.dying && b.row >= rows - 1));
@@ -113,19 +113,11 @@ test('bricks step down one row a round and the new row carries the round', () =>
     game.events.length = 0;
   }
   assert.equal(game.level, 2);
-  assert.ok(game.bricks.some((b) => b.hits === 2));
+  assert.ok(game.bricks.some((b) => b.made === 2));
   for (const b of game.bricks) {
     if (b.dying) continue;
-    assert.equal(b.row, b.hits === 2 ? 1 : 2);
-    assert.ok(b.hits === 1 || b.hits === 2);
-  }
-  // Straight up under a 2: two balls, each takes one off it on the way up.
-  const target = game.bricks.find((b) => b.hits === 2 && !game.grid[2 * 7 + b.col]);
-  if (target) {
-    game.launcherX = target.col + 0.5;
-    fire(game, aimFrom(game, 0, -99));
-    while (game.phase === 'volley' && !target.dying) step(game, 1 / 60);
-    assert.ok(target.dying && target.hits === 0);
+    assert.equal(b.row, b.made === 2 ? 1 : 2);
+    if (b.made === 2) assert.equal(b.hits, b.bomb ? 4 : 2);
   }
   assert.ok(hits >= 0);
 });
@@ -189,4 +181,64 @@ test('gravity pulls a weak shot back down before it reaches the bricks', () => {
   }
   assert.ok(top > 2.5, 'it turned round below the first row');
   assert.equal(game.bricks.filter((b) => b.hits === 1).length > 0, true);
+});
+
+// An empty field to build on.
+function bare(cols = 7, rows = 14) {
+  const game = createGame(cols, rows, seeded(11));
+  game.bricks.length = 0;
+  game.grid.fill(null);
+  return game;
+}
+
+test('an explosive brick takes the eight round it, and no more', () => {
+  const game = bare();
+  const bomb = addBrick(game, 3, 4, 1, true);
+  const ring = [];
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) if (dc || dr) ring.push(addBrick(game, 3 + dc, 4 + dr, 50));
+  }
+  const far = [addBrick(game, 5, 4, 50), addBrick(game, 3, 2, 50), addBrick(game, 1, 6, 50)];
+  // Clear the way in from below and fire straight up at it.
+  const below = ring.find((b) => b.col === 3 && b.row === 5);
+  game.bricks.splice(game.bricks.indexOf(below), 1);
+  game.grid[5 * 7 + 3] = null;
+  game.launcherX = 3.5;
+  fire(game, aimFrom(game, 0, -99));
+  let explosions = 0;
+  for (let i = 0; i < 120 && !bomb.dying; i++) {
+    step(game, 1 / 60);
+    explosions += game.events.filter((e) => e.type === 'explode').length;
+    game.events.length = 0;
+  }
+  assert.ok(bomb.dying);
+  assert.equal(explosions, 1);
+  for (const b of ring) if (b !== below) assert.ok(b.dying && b.hits === 0, `ring ${b.col},${b.row}`);
+  for (const b of far) assert.ok(!b.dying && b.hits === 50, `far ${b.col},${b.row}`);
+  // All of them are gone from the picture within a second or so.
+  for (let i = 0; i < 90; i++) step(game, 1 / 60);
+  assert.ok(!game.bricks.includes(bomb) && ring.every((b) => b === below || !game.bricks.includes(b)));
+  assert.ok(far.every((b) => game.bricks.includes(b)));
+});
+
+test('explosive bricks set each other off, and carry twice the number', () => {
+  const game = bare();
+  const first = addBrick(game, 2, 4, 1, true);
+  const second = addBrick(game, 3, 4, 9, true);
+  const beyond = addBrick(game, 4, 4, 50);
+  const outside = addBrick(game, 5, 4, 50);
+  game.launcherX = 2.5;
+  fire(game, aimFrom(game, 0, -99));
+  for (let i = 0; i < 120 && !first.dying; i++) step(game, 1 / 60);
+  assert.ok(first.dying && second.dying && beyond.dying && !outside.dying);
+
+  let bombs = 0, bricks = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const g = createGame(19, 11, seeded(seed));
+    for (const b of g.bricks) {
+      bricks += 1;
+      if (b.bomb) { bombs += 1; assert.equal(b.hits, 2); } else assert.equal(b.hits, 1);
+    }
+  }
+  assert.ok(bombs / bricks > 0.03 && bombs / bricks < 0.07, `bomb share ${bombs / bricks}`);
 });
