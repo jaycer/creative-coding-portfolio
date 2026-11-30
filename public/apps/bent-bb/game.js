@@ -6,7 +6,8 @@
 // thousands of volleys and check that every ball comes home.
 //
 // The game leaves a list of what happened on `game.events` (launch, wall, hit,
-// break, land, level, over). Nothing reads it yet. It is there for the sounds.
+// break, explode, halt, land, feat, level, hold, over). Nothing reads it yet. It is
+// there for the sounds.
 
 export const GAP = 0.1;            // empty space between two bricks
 export const BRICK = 1 - GAP;      // side of a brick
@@ -34,6 +35,20 @@ const BORN_TIME = 0.3;
 // when it goes it takes the eight bricks round it along.
 const BOMB_CHANCE = 0.05;
 const BLAST_DELAY = 0.12;              // each ring of a blast goes a beat later
+// One in a hundred is a halt brick, on even levels only, so that its number,
+// one and a half times the level, is whole. Destroying it holds the field
+// still for a round: nothing steps down, no row arrives, the level and the
+// ball count stay as they are, and the player gets another go at what is there.
+const HALT_CHANCE = 0.01;
+// How many times the level's number each kind of brick carries.
+export function worth(kind) {
+  return kind === 'bomb' ? 2 : kind === 'halt' ? 1.5 : 1;
+}
+// A feat is given its moment: the round waits this long, with the field as
+// the volley left it, before anything steps down or the next row comes in.
+export const CHEER = { row: 1.5, all: 1.6 };
+// How full a new row is, against the hardest setting.
+export const DIFFICULTY = { hard: 1, medium: 0.8, easy: 0.64 };
 const ROW_BRICKS = 6.5;
 const ROW_FILL = 0.8;
 // A long volley speeds up, so a ball caught between the ceiling and a 60-hit
@@ -56,17 +71,20 @@ export function gridFor(width, height) {
   return { cols, rows: Math.floor(height / (width / cols) + 1e-6) };
 }
 
-export function createGame(cols, rows, rng = Math.random, gravity = false) {
+export function createGame(cols, rows, rng = Math.random, gravity = false, difficulty = 'hard') {
   // Top speed crosses the field in about half a second. A ball keeps the speed
   // it was fired at until it reaches the floor.
   const vmax = 1.8 * rows;
   const game = {
     cols, rows, rng,
+    difficulty,
+    density: DIFFICULTY[difficulty] || 1,
     vmax,
     maxDrag: rows * 0.5,
     gravity: 0,
     level: 1,
-    phase: 'aim', // aim | volley | advance | over
+    phase: 'aim', // aim | volley | cheer | advance | over
+    cheer: 0,     // seconds of a feat's moment still to run
     bricks: [],
     grid: new Array(cols * rows).fill(null),
     balls: [],
@@ -79,6 +97,12 @@ export function createGame(cols, rows, rng = Math.random, gravity = false) {
     slide: 0,
     slideFrom: cols / 2,
     lost: false,
+    halted: false,  // a halt brick went this round
+    holding: false, // the round is turning over with the field held still
+    // The two feats, and the level each was last done on, so that a round
+    // replayed under a hold cannot earn the same one twice.
+    rowClears: 0, rowClearedAt: 0,
+    allClears: 0, allClearedAt: 0,
     events: [],
   };
   spawnRow(game);
@@ -109,22 +133,25 @@ function keepClimbing(ball) {
 function spawnRow(game) {
   const { cols, rng } = game;
   const filled = [];
-  const fill = Math.min(ROW_FILL, ROW_BRICKS / cols);
+  const fill = Math.min(ROW_FILL, ROW_BRICKS / cols) * game.density;
   for (let c = 0; c < cols; c++) filled.push(rng() < fill);
   // Never an empty row and never a wall.
   if (!filled.includes(true)) filled[Math.floor(rng() * cols)] = true;
   if (!filled.includes(false)) filled[Math.floor(rng() * cols)] = false;
   for (let c = 0; c < cols; c++) {
     if (!filled[c]) continue;
-    const bomb = rng() < BOMB_CHANCE;
-    addBrick(game, c, 1, game.level * (bomb ? 2 : 1), bomb);
+    const roll = rng();
+    let kind = null;
+    if (roll < BOMB_CHANCE) kind = 'bomb';
+    else if (roll < BOMB_CHANCE + HALT_CHANCE && game.level % 2 === 0) kind = 'halt';
+    addBrick(game, c, 1, game.level * worth(kind), kind);
   }
   regrid(game);
 }
 
-export function addBrick(game, col, row, hits, bomb = false) {
+export function addBrick(game, col, row, hits, kind = null) {
   const brick = {
-    col, row, hits, bomb,
+    col, row, hits, kind, // kind: null, 'bomb' or 'halt'
     made: game.level, // the round it arrived in
     flash: 0, hx: 0, hy: 0,
     dying: false, killer: null, leaving: false, dissolve: 0,
@@ -264,7 +291,8 @@ function strike(game, brick, ball, cx, cy) {
 // Take a brick out of play. One finished by a ball stays drawn until that ball
 // has left its surface, then dissolves; one caught in a blast has no ball to
 // wait for and goes after `delay`. An explosive brick takes the eight round it
-// with it, and any of those that are explosive do the same in turn.
+// with it, and any of those that are explosive do the same in turn. A halt
+// brick, however it goes, holds the field for the round to come.
 function destroy(game, brick, ball, delay) {
   brick.hits = 0;
   brick.dying = true;
@@ -272,7 +300,11 @@ function destroy(game, brick, ball, delay) {
   if (ball) brick.killer = ball;
   else { brick.leaving = true; brick.dissolve = -delay / DISSOLVE_TIME; }
   game.events.push({ type: 'break', x: brick.col + 0.5, y: brick.row + 0.5 });
-  if (!brick.bomb) return;
+  if (brick.kind === 'halt') {
+    game.halted = true;
+    game.events.push({ type: 'halt', x: brick.col + 0.5, y: brick.row + 0.5 });
+  }
+  if (brick.kind !== 'bomb') return;
   game.events.push({ type: 'explode', x: brick.col + 0.5, y: brick.row + 0.5 });
   for (let dr = -1; dr <= 1; dr++) {
     for (let dc = -1; dc <= 1; dc++) {
@@ -362,7 +394,14 @@ export function step(game, dt) {
       if (ball.state === 'home') home += 1;
     }
 
-    if (game.queue === 0 && home === game.balls.length) advance(game);
+    if (game.queue === 0 && home === game.balls.length) {
+      game.balls = [];
+      const feat = feats(game);
+      if (feat) { game.phase = 'cheer'; game.cheer = CHEER[feat]; } else advance(game);
+    }
+  } else if (game.phase === 'cheer') {
+    game.cheer -= dt;
+    if (game.cheer <= 0) advance(game);
   } else if (game.phase === 'advance') {
     game.slide = Math.max(0, game.slide - dt / SLIDE_TIME);
     const k = 1 - game.slide;
@@ -376,18 +415,37 @@ export function step(game, dt) {
 }
 
 // The round is over: one more ball, every brick down a row, a new row on top.
+// Unless a halt brick went, in which case nothing moves and nothing is added.
 function advance(game) {
-  game.balls = [];
-  game.level += 1;
-  for (const b of game.bricks) if (!b.dying) b.row += 1;
-  spawnRow(game);
-  // A brick in the player's row ends the game.
-  game.lost = game.bricks.some((b) => !b.dying && b.row >= game.rows - 1);
+  game.holding = game.halted;
+  game.halted = false;
+  if (!game.holding) {
+    game.level += 1;
+    for (const b of game.bricks) if (!b.dying) b.row += 1;
+    spawnRow(game);
+    // A brick in the player's row ends the game.
+    game.lost = game.bricks.some((b) => !b.dying && b.row >= game.rows - 1);
+  }
   if (game.nextX === null) game.nextX = game.launcherX;
   game.slideFrom = game.launcherX;
   game.slide = 1;
   game.phase = 'advance';
-  game.events.push({ type: 'level', level: game.level });
+  game.events.push({ type: game.holding ? 'hold' : 'level', level: game.level });
+}
+
+// What the volley just played achieved, judged before anything moves. Clearing
+// the field is the greater feat and includes the lesser: both are counted, but
+// only the greater is announced. Returns 'all', 'row' or nothing.
+function feats(game) {
+  const live = game.bricks.filter((b) => !b.dying);
+  const row = !live.some((b) => b.made === game.level) && game.rowClearedAt !== game.level;
+  const all = live.length === 0 && game.allClearedAt !== game.level;
+  if (row) { game.rowClears += 1; game.rowClearedAt = game.level; }
+  if (all) { game.allClears += 1; game.allClearedAt = game.level; }
+  if (!row && !all) return null;
+  const feat = all ? 'all' : 'row';
+  game.events.push({ type: 'feat', feat, row, all, level: game.level });
+  return feat;
 }
 
 // The first stretch of a shot, for the aim preview: points at equal intervals

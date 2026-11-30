@@ -78,11 +78,52 @@
         white-space: nowrap;
         pointer-events: none;
       }
+      /* Neither has a place until the game has measured the window, so
+         neither is shown until it has: the score does not flash at the top of
+         the page while the script loads. */
+      #frame, #hud { visibility: hidden; }
+      body.placed #frame, body.placed #hud { visibility: visible; }
       #hint { opacity: 0.55; transition: opacity 0.4s ease; }
       #hint.gone { opacity: 0; }
       #score { margin-left: auto; text-align: right; }
       #score span { opacity: 0.55; }
       #score b { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+      /* The banner a feat is announced on: a strip across the field that opens,
+         holds and fades without getting in the way of the next shot. */
+      #banner {
+        position: fixed;
+        padding: 11px 0;
+        font-size: 1rem;
+        font-weight: 600;
+        letter-spacing: 0.12em;
+        text-indent: 0.12em;
+        text-align: center;
+        white-space: nowrap;
+        background: rgba(0,0,0,0.62);
+        border-top: 1px solid rgba(255,255,255,0.55);
+        border-bottom: 1px solid rgba(255,255,255,0.55);
+        opacity: 0;
+        pointer-events: none;
+      }
+      #banner.show { animation: banner 1.6s ease both; }
+      /* On a cleared row the bricks of light are the banner; this is only the
+         words, which come in once the bricks have and leave as they do. */
+      #banner.on-row {
+        padding: 0;
+        letter-spacing: 0.04em;
+        text-indent: 0.04em;
+        background: none;
+        border: 0;
+      }
+      #banner.on-row.show { animation: banner-row 1.5s ease both; }
+      @keyframes banner-row { 0%, 15% { opacity: 0; } 32%, 68% { opacity: 1; } 88%, 100% { opacity: 0; } }
+      @keyframes banner {
+        0% { opacity: 0; transform: scaleY(0.2); }
+        12% { opacity: 1; transform: none; }
+        72% { opacity: 1; }
+        100% { opacity: 0; }
+      }
 
       .bar {
         position: fixed;
@@ -218,15 +259,49 @@
       }
       .sheet .switch input:checked::after { transform: translateX(18px); background: #fff; }
       .sheet .switch input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-      /* The game-over card lets the field it ended on show through. */
-      #over { background: rgba(0,0,0,0.2); }
-      #over .sheet { background: rgba(0,0,0,0.55); }
+      .sheet .seg { display: flex; margin: 0 0 10px; border: 1px solid rgba(255,255,255,0.35); }
+      .sheet .seg label { flex: 1; cursor: pointer; }
+      .sheet .seg label + label { border-left: 1px solid rgba(255,255,255,0.35); }
+      .sheet .seg input { position: absolute; opacity: 0; pointer-events: none; }
+      .sheet .seg span { display: block; padding: 10px 0; font-size: 0.85rem; text-align: center; transition: background 0.15s ease, color 0.15s ease; }
+      .sheet .seg input:checked + span { color: #000; background: #fff; }
+      .sheet .seg input:focus-visible + span { outline: 2px solid #fff; outline-offset: -4px; }
+      /* Difficulty and gravity belong to a whole game; mid-game they are shown
+         but cannot be moved. */
+      .sheet .locked .seg, .sheet .locked .switch { opacity: 0.4; }
+      .sheet .locked label, .sheet .locked input { cursor: default; }
+      .sheet .lock-note { margin: -6px 0 14px; opacity: 0.6; }
+      /* Settings can be opened from the game-over card, so they sit above it. */
+      #scrim { z-index: 30; }
+      /* The game-over card lets the field it ended on show through, and takes
+         a full second to arrive. */
+      #over { background: rgba(0,0,0,0.2); animation: over-in 1s ease both; }
+      #over .sheet { background: rgba(0,0,0,0.55); animation: none; }
+      #over.arriving { pointer-events: none; }
+      #over .menu {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 26px;
+        padding: 0 9px;
+        color: #fff;
+        background: none;
+        border: 1px solid rgba(255,255,255,0.3);
+        cursor: pointer;
+      }
+      #over .menu:hover { background: rgba(255,255,255,0.14); }
+      #over .menu svg { display: block; width: 17px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+      /* With settings open over it, the card steps out of the way. */
+      body.menu-open #over { visibility: hidden; }
       .sheet .nogl { color: #ffb4a8; opacity: 1; }
 
       @keyframes scrim-in { from { opacity: 0; } }
+      @keyframes over-in { from { opacity: 0; } }
+      @keyframes banner-plain { 0%, 100% { opacity: 0; } 12%, 72% { opacity: 1; } }
       @keyframes sheet-in { from { opacity: 0; transform: translateY(8px) scale(0.97); } }
       @media (prefers-reduced-motion: reduce) {
         .scrim, .sheet { animation: none; }
+        #banner:not(.on-row).show { animation-name: banner-plain; }
       }
     </style>
   </head>
@@ -237,6 +312,8 @@
       <span id="hint">Drag to aim</span>
       <span id="score"><span>Level</span> <b id="level">1</b></span>
     </div>
+
+    <div id="banner" role="status"></div>
 
     <header class="bar">
       <a class="back" href="../../">← <span class="back-label">Gallery</span></a>
@@ -252,7 +329,15 @@
         </div>
         <p class="nogl" id="nogl" hidden>WebGL is not available in this browser.</p>
         <p>Drag away from the triangle to aim. Farther is harder. Release to fire.</p>
-        <label class="switch"><span>Gravity</span><input type="checkbox" id="gravity" /></label>
+        <div id="game-settings">
+          <div class="seg" role="radiogroup" aria-label="Difficulty">
+            <label><input type="radio" name="difficulty" value="easy" /><span>Easy</span></label>
+            <label><input type="radio" name="difficulty" value="medium" /><span>Medium</span></label>
+            <label><input type="radio" name="difficulty" value="hard" /><span>Hard</span></label>
+          </div>
+          <label class="switch"><span>Gravity</span><input type="checkbox" id="gravity" /></label>
+        </div>
+        <p class="lock-note" id="lock-note" hidden>Restart to change.</p>
         <button class="action" id="done-btn" type="button">Play</button>
         <button class="plain" id="restart-btn" type="button">Restart</button>
         <p class="build-line" data-build-info></p>
@@ -261,7 +346,10 @@
 
     <div class="scrim" id="over" hidden>
       <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="over-title">
-        <div class="sheet-head"><h2 id="over-title">Game Over</h2></div>
+        <div class="sheet-head">
+          <h2 id="over-title">Game Over</h2>
+          <button class="menu" id="over-menu-btn" type="button" aria-label="Settings" aria-haspopup="dialog"><svg viewBox="0 0 24 18" aria-hidden="true" focusable="false"><line x1="2" y1="3" x2="22" y2="3"/><line x1="2" y1="9" x2="22" y2="9"/><line x1="2" y1="15" x2="22" y2="15"/></svg></button>
+        </div>
         <p class="stat"><span>Level</span> <b id="over-level">1</b> <span>· Best</span> <b id="over-best">1</b></p>
         <button class="action" id="again-btn" type="button">Play Again</button>
       </div>

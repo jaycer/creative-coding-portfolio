@@ -5,7 +5,7 @@
 // placed by layout() over the rectangle the field was given.
 
 import {
-  createGame, gridFor, aimFrom, fire, step, trace, muzzle, setGravity,
+  createGame, gridFor, aimFrom, fire, step, trace, muzzle, setGravity, worth, DIFFICULTY, CHEER,
   BRICK, GAP, BALL_R, TRI_H,
 } from './game.js';
 
@@ -15,8 +15,10 @@ const frameEl = $('frame');
 const hudEl = $('hud');
 const hintEl = $('hint');
 const levelEl = $('level');
+const bannerEl = $('banner');
 const BEST_KEY = 'bent-bb:best';
 const GRAVITY_KEY = 'bent-bb:gravity';
+const DIFFICULTY_KEY = 'bent-bb:difficulty';
 const MONO = getComputedStyle(document.documentElement).getPropertyValue('--mono').trim() || 'monospace';
 const BG = [0x2b / 255, 0x2b / 255, 0x2e / 255];
 
@@ -38,8 +40,8 @@ const TO_CLIP = `
 `;
 
 // A brick: a fill in its own hue, a thin border in a lighter tint of it (two,
-// one inside the other, on an explosive brick), a ripple from where it was
-// last struck, and the dissolve. The dissolve breaks the brick into a 6 by 6 of small
+// one inside the other, on an explosive brick; dashed on a halt brick), a
+// ripple from where it was last struck, and the dissolve. The dissolve breaks the brick into a 6 by 6 of small
 // squares that shrink to nothing in a wave spreading from the last strike.
 const BRICK_VS = `
 attribute vec2 a_pos; attribute vec2 a_uv; attribute vec4 a_fx; attribute vec3 a_misc; attribute vec3 a_tint; attribute vec3 a_edge;
@@ -50,6 +52,7 @@ const BRICK_FS = `${HEAD}
 varying vec2 v_uv; varying vec4 v_fx; varying vec3 v_misc; varying vec3 v_tint; varying vec3 v_edge;
 uniform float u_bw;  // border width, in uv (the brick is -1..1)
 uniform float u_aa;  // one device pixel, in uv
+uniform float u_fade; // the whole field's alpha, for the game-over pulse
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void main() {
   vec2 uv = v_uv;
@@ -63,7 +66,16 @@ void main() {
   // The second line of an explosive brick, two border widths in from the first.
   float inner = smoothstep(u_bw * 3.0 - u_aa * 0.5, u_bw * 3.0 + u_aa * 0.5, edge)
     * (1.0 - smoothstep(u_bw * 4.0 - u_aa * 0.5, u_bw * 4.0 + u_aa * 0.5, edge));
-  col = mix(col, v_edge, max(border, inner * v_misc.z));
+  // misc.z is the kind: 0 plain, 1 explosive, 2 halt, 3 a piece of the row
+  // banner, which has no border at all. A halt brick's border is broken into
+  // dashes, three gaps a side, meeting whole at the corners.
+  float bomb = 1.0 - step(0.5, abs(v_misc.z - 1.0));
+  float halt = 1.0 - step(0.5, abs(v_misc.z - 2.0));
+  border *= 1.0 - step(2.5, v_misc.z);
+  float along = abs(uv.x) > abs(uv.y) ? uv.y : uv.x;
+  float dash = smoothstep(-u_aa * 8.0, u_aa * 8.0, -cos(along * 9.42478));
+  border *= mix(1.0, dash, halt);
+  col = mix(col, v_edge, max(border, inner * bomb));
   float a = 1.0;
   if (gone > 0.0) {
     const float N = 6.0;
@@ -82,7 +94,7 @@ void main() {
     float line = smoothstep(size - lw - aa, size - lw, m) * min(1.0, p * 6.0);
     col = mix(col, v_edge, line);
   }
-  a *= v_misc.y;
+  a *= v_misc.y * u_fade;
   gl_FragColor = vec4(col * a, a);
 }`;
 
@@ -215,15 +227,40 @@ const atlas = { gw: 1, gh: 1, px: 0 };
 
 let game = null;
 
-// The one setting: whether the balls are pulled down or fly straight. Gravity
-// is on unless it has been switched off; the choice is kept between visits and can be flipped in the middle of a game.
+// The two settings: whether the balls are pulled down or fly straight, and how
+// full the rows are. Both are kept between visits. Both belong to a whole
+// game: they can be changed before its first shot or after it is lost, and
+// are locked in between.
 const gravityEl = $('gravity');
+const difficultyEls = [...document.querySelectorAll('input[name="difficulty"]')];
 gravityEl.checked = true;
-try { gravityEl.checked = localStorage.getItem(GRAVITY_KEY) !== 'off'; } catch { /* private mode */ }
+let difficulty = 'hard';
+try {
+  gravityEl.checked = localStorage.getItem(GRAVITY_KEY) !== 'off';
+  const saved = localStorage.getItem(DIFFICULTY_KEY);
+  if (saved in DIFFICULTY) difficulty = saved;
+} catch { /* private mode */ }
+for (const el of difficultyEls) el.checked = el.value === difficulty;
 gravityEl.addEventListener('change', () => {
-  setGravity(game, gravityEl.checked);
+  if (untouched()) setGravity(game, gravityEl.checked);
   try { localStorage.setItem(GRAVITY_KEY, gravityEl.checked ? 'on' : 'off'); } catch { /* private mode */ }
 });
+for (const el of difficultyEls) {
+  el.addEventListener('change', () => {
+    difficulty = el.value;
+    try { localStorage.setItem(DIFFICULTY_KEY, difficulty); } catch { /* private mode */ }
+    // Nothing has been fired yet, so the opening row is simply dealt again.
+    // After a lost game the choice waits for the next one.
+    if (untouched()) newGame();
+  });
+}
+function lockSettings() {
+  const locked = !(untouched() || game.phase === 'over');
+  gravityEl.disabled = locked;
+  for (const el of difficultyEls) el.disabled = locked;
+  $('game-settings').classList.toggle('locked', locked);
+  $('lock-note').hidden = !locked;
+}
 
 function space() {
   const top = document.querySelector('.bar').offsetHeight || 54;
@@ -238,9 +275,14 @@ function untouched() {
 function newGame() {
   const s = space();
   const { cols, rows } = gridFor(s.w, s.h);
-  game = createGame(cols, rows, Math.random, gravityEl.checked);
+  game = createGame(cols, rows, Math.random, gravityEl.checked, difficulty);
   drag = null;
   shownLevel = -1;
+  overClock = 0;
+  overShown = false;
+  sweep = -1;
+  rowParty = null;
+  bannerEl.classList.remove('show');
   $('over').hidden = true;
   layout();
 }
@@ -257,7 +299,7 @@ function layout() {
   // that has keeps its grid, and the grid is fitted inside whatever it is given.
   if (untouched()) {
     const { cols, rows } = gridFor(s.w, s.h);
-    if (!game || cols !== game.cols || rows !== game.rows) game = createGame(cols, rows, Math.random, gravityEl.checked);
+    if (!game || cols !== game.cols || rows !== game.rows) game = createGame(cols, rows, Math.random, gravityEl.checked, difficulty);
   }
   // Whole pixels, so borders land on the pixel grid and stay sharp.
   field.cell = Math.max(4, Math.floor(Math.min(s.w / game.cols, s.h / game.rows)));
@@ -268,6 +310,10 @@ function layout() {
 
   frameEl.style.cssText = `left:${field.x - 1}px;top:${field.y - 1}px;width:${field.w + 2}px;height:${field.h + 2}px`;
   hudEl.style.cssText = `left:${field.x}px;top:${field.y + field.h + 9}px;width:${field.w}px`;
+  bannerEl.style.left = `${field.x}px`;
+  bannerEl.style.width = `${field.w}px`;
+  placeBanner();
+  document.body.classList.add('placed');
   buildAtlas();
 }
 
@@ -321,11 +367,15 @@ function hsl(hue, sat, light) {
 }
 function colors(row, brick) {
   const depth = Math.min(1, Math.max(0, (row - 1) / Math.max(1, game.rows - 3)));
-  const full = game.level * (brick.bomb ? 2 : 1);
+  const full = game.level * worth(brick.kind);
   const share = Math.min(1, Math.max(1, brick.hits) / full);
   const hue = (1 - depth) * (170 + 80 * share);
   return { fill: hsl(hue, 0.7, 0.3), edge: hsl(hue, 0.9, 0.8) };
 }
+
+// A fresh brick in the top row, which is what every brick of a newest row is
+// when it arrives: the row banner takes its colors from this.
+const NEW_ROW = { fill: hsl(250, 0.7, 0.3), edge: hsl(250, 0.9, 0.8), text: hsl(250, 1, 0.92) };
 
 // A capsule from (ax, ay) to (bx, by), all in CSS pixels.
 function capsule(ax, ay, bx, by, r, alpha, tailScale = 1, tailAlpha = alpha, stroke = 0) {
@@ -344,7 +394,54 @@ function draw() {
   const side = BRICK * cell;
   // Bricks ease down a row while the round turns over.
   const s = game.slide;
-  const lift = game.phase === 'advance' ? s * s * (3 - 2 * s) : 0;
+  const lift = game.phase === 'advance' && !game.holding ? s * s * (3 - 2 * s) : 0;
+  // Once the game is lost the bricks breathe slowly in and out.
+  const fade = game.phase === 'over' ? 0.6 + 0.4 * Math.cos((overClock * Math.PI * 2) / 3.6) : 1;
+
+  // A cleared field: every cell lights in turn, corner to corner, through the
+  // whole rainbow. They go into the batch ahead of the bricks, so the new row
+  // arrives on top of them.
+  if (sweep >= 0) {
+    const span = game.cols + game.rows - 2;
+    for (let r = 0; r < game.rows; r++) {
+      for (let c = 0; c < game.cols; c++) {
+        const phase = (c + r) / span;
+        const k = ((sweep / SWEEP_TIME) * 1.5 - phase) / 0.5;
+        if (k <= 0 || k >= 1) continue;
+        const hue = phase * 300;
+        const x0 = Math.round(X(c + GAP / 2)), y0 = Math.round(Y(r + GAP / 2));
+        quad(bricksP, x0, y0, x0 + side, y0 + side,
+          (u, v) => [u * 2 - 1, v * 2 - 1],
+          [0, 0, 0, 0, 0, Math.sin(Math.PI * k) * 0.8, 0, ...hsl(hue, 0.8, 0.45), ...hsl(hue, 0.9, 0.8)]);
+      }
+    }
+  }
+
+  // A cleared newest row: one solid bar where the row was, edge to edge, in
+  // the color the row's own bricks were. It arrives and leaves the way a
+  // brick dissolves, as ONE wave running the length of the bar, left to
+  // right. The bar is a piece per column butted together; each piece is told
+  // the wave started at the far end of the whole bar, not at its own edge, so
+  // the pieces do not each run a wave of their own. The words sit on top, in
+  // the DOM.
+  if (rowParty) {
+    const t = rowParty.t, n = game.cols;
+    const y0 = Math.round(Y(1 + GAP / 2));
+    const { fill, edge } = NEW_ROW;
+    // The shader delays each small square by 0.28 per unit from the origin
+    // (a piece is 2 units wide) plus up to 0.2, then takes 0.5 to shrink it.
+    const full = 0.28 * n + 0.6;
+    const arrive = Math.min(1, t / ROW_IN);
+    const leave = Math.min(1, Math.max(0, (t - (CHEER.row - ROW_OUT)) / ROW_OUT));
+    // Arriving is the dissolve run backward from the right-hand end.
+    const gone = (leave > 0 ? leave : 1 - arrive) * full;
+    for (let c = 0; c < n && gone < full; c++) {
+      const origin = leave > 0 ? -1 - 2 * c : 1 + 2 * (n - 1 - c);
+      quad(bricksP, X(c), y0, X(c + 1), y0 + side,
+        (u, v) => [u * 2 - 1, v * 2 - 1],
+        [0, gone, origin, 0, c * 0.37, 1, 3, ...fill, ...edge]);
+    }
+  }
 
   const gw = atlas.gw / view.dpr, gh = atlas.gh / view.dpr;
   for (const b of game.bricks) {
@@ -354,7 +451,7 @@ function draw() {
     const { fill, edge } = colors(row, b);
     quad(bricksP, x0, y0, x0 + side, y0 + side,
       (u, v) => [u * 2 - 1, v * 2 - 1],
-      [b.flash, b.dissolve, b.hx, b.hy, b.seed, b.born, b.bomb ? 1 : 0, ...fill, ...edge]);
+      [b.flash, b.dissolve, b.hx, b.hy, b.seed, b.born, b.kind === 'bomb' ? 1 : b.kind === 'halt' ? 2 : 0, ...fill, ...edge]);
     if (b.hits <= 0) continue;
     const text = String(b.hits);
     // Up to three digits at full size; anything longer is squeezed to fit.
@@ -366,13 +463,14 @@ function draw() {
     for (const ch of text) {
       const d = ch.charCodeAt(0) - 48;
       quad(textP, tx, k === 1 ? Math.round(ty) : ty, tx + w, (k === 1 ? Math.round(ty) : ty) + h,
-        (u, v) => [(d + u) / 10, v], [...edge, b.born]);
+        (u, v) => [(d + u) / 10, v], [...edge, b.born * fade]);
       tx += w;
     }
   }
   gl.useProgram(bricksP.p);
   gl.uniform1f(bricksP.uniforms.u_bw, (2 * Math.max(1, side * 0.03)) / side);
   gl.uniform1f(bricksP.uniforms.u_aa, 2 / (side * view.dpr));
+  gl.uniform1f(bricksP.uniforms.u_fade, fade);
   flush(bricksP);
   gl.useProgram(textP.p);
   gl.activeTexture(gl.TEXTURE0);
@@ -422,14 +520,89 @@ function draw() {
   flush(shapeP);
   gl.disable(gl.SCISSOR_TEST);
 
-  // The player: a white triangle standing on the floor.
+  // The player: a white triangle standing on the floor. When the game is lost
+  // it turns red, then bursts into sixteen shards that fly apart and fade.
   const tx = X(game.launcherX), base = Y(game.rows), th = TRI_H * cell;
-  vert(flatP, tx, base - th);
-  vert(flatP, tx - th * 0.58, base);
-  vert(flatP, tx + th * 0.58, base);
+  const tri = [[tx, base - th], [tx - th * 0.58, base], [tx + th * 0.58, base]];
+  const red = game.phase === 'over' ? Math.min(1, overClock / REDDEN) : 0;
+  const burst = game.phase === 'over' ? Math.min(1, Math.max(0, (overClock - REDDEN) / BURST)) : 0;
+  if (burst === 0) {
+    for (const [x, y] of tri) vert(flatP, x, y);
+  } else if (burst < 1) {
+    const cx = tx, cy = base - th / 3;
+    const out = 1 - (1 - burst) * (1 - burst);
+    shards(tri, 2).forEach((shard, i) => {
+      const sx = (shard[0][0] + shard[1][0] + shard[2][0]) / 3, sy = (shard[0][1] + shard[1][1] + shard[2][1]) / 3;
+      // Away from the middle, and up: the floor is right underneath.
+      const dx = (sx - cx) / th, dy = (sy - cy) / th - 0.45;
+      const far = th * (2.2 + 1.6 * ((i * 0.618) % 1)) * out;
+      const turn = (i % 2 ? 1 : -1) * (1.5 + i * 0.2) * out, shrink = 1 - 0.6 * burst;
+      const cos = Math.cos(turn) * shrink, sin = Math.sin(turn) * shrink;
+      for (const [x, y] of shard) {
+        const px = x - sx, py = y - sy;
+        vert(flatP, sx + dx * far + px * cos - py * sin, sy + dy * far + px * sin + py * cos);
+      }
+    });
+  }
+  const alpha = 1 - burst * burst;
   gl.useProgram(flatP.p);
-  gl.uniform4f(flatP.uniforms.u_color, 1, 1, 1, 1);
+  gl.uniform4f(flatP.uniforms.u_color, alpha, (1 - 0.77 * red) * alpha, (1 - 0.81 * red) * alpha, alpha);
   flush(flatP);
+}
+
+// The celebrations. The rules hold the round still for CHEER seconds while
+// one runs, so both are over before the next row comes in.
+//
+// A cleared field gets a strip across the middle and the rainbow sweep. A
+// cleared newest row is announced where that row was: the top row.
+const SWEEP_TIME = CHEER.all;
+const ROW_IN = 0.5, ROW_OUT = 0.55; // the wave's run along the bar, each way
+let sweep = -1;      // seconds into the sweep, or -1
+let rowParty = null; // { t }
+function celebrate(feat) {
+  bannerEl.classList.remove('show', 'on-row');
+  if (feat === 'all') {
+    bannerEl.textContent = 'Field Cleared!';
+    bannerEl.style.color = '';
+    rowParty = null;
+    sweep = 0;
+  } else {
+    bannerEl.textContent = 'Newest Row Cleared!';
+    bannerEl.classList.add('on-row');
+    rowParty = { t: 0 };
+    bannerEl.style.color = `rgb(${NEW_ROW.text.map((v) => Math.round(v * 255)).join(' ')})`;
+  }
+  placeBanner();
+  void bannerEl.offsetWidth; // so the animation starts over
+  bannerEl.classList.add('show');
+}
+function placeBanner() {
+  const side = BRICK * field.cell;
+  bannerEl.style.left = `${field.x}px`;
+  bannerEl.style.width = `${field.w}px`;
+  if (bannerEl.classList.contains('on-row') && rowParty) {
+    // One brick tall, on the row, the words as large as the field has room for.
+    bannerEl.style.top = `${Math.round(field.y + (1 + GAP / 2) * field.cell)}px`;
+    bannerEl.style.height = bannerEl.style.lineHeight = `${side}px`;
+    bannerEl.style.fontSize = `${Math.min(17, (field.w * 0.92) / 12.5)}px`;
+  } else {
+    bannerEl.style.top = `${field.y + Math.round(field.h * 0.4)}px`;
+    bannerEl.style.height = bannerEl.style.lineHeight = bannerEl.style.fontSize = '';
+  }
+}
+
+// The losing sequence, in seconds from the moment the game is lost: the
+// triangle reddens, bursts, and the card starts to arrive as the shards go.
+const REDDEN = 0.35, BURST = 0.6, CARD_AT = 0.8, CARD_FADE = 1;
+let overClock = 0;
+let overShown = false;
+
+// Cut a triangle into four through the middles of its sides, `depth` times.
+function shards(t, depth) {
+  if (!depth) return [t];
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const [a, b, c] = t, ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+  return [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]].flatMap((x) => shards(x, depth - 1));
 }
 
 // --- input -----------------------------------------------------------------
@@ -479,6 +652,7 @@ const scrim = $('scrim');
 function openMenu() {
   drag = null;
   paused = true;
+  lockSettings();
   scrim.hidden = false;
   document.body.classList.add('menu-open');
   menuBtn.setAttribute('aria-expanded', 'true');
@@ -490,6 +664,7 @@ function closeMenu() {
   menuBtn.setAttribute('aria-expanded', 'false');
 }
 menuBtn.addEventListener('click', openMenu);
+$('over-menu-btn').addEventListener('click', openMenu);
 $('close-btn').addEventListener('click', closeMenu);
 $('done-btn').addEventListener('click', closeMenu);
 $('restart-btn').addEventListener('click', () => { newGame(); closeMenu(); });
@@ -500,40 +675,74 @@ window.addEventListener('keydown', (e) => {
   if (drag) drag = null; else if (!scrim.hidden) closeMenu();
 });
 
-function best() {
-  try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch { return 0; }
+// The best level is kept for each difficulty. Scores from before there was a
+// choice were all made on hard.
+function best(key) {
+  try {
+    return Number(localStorage.getItem(key) ?? (game.difficulty === 'hard' ? localStorage.getItem(BEST_KEY) : 0)) || 0;
+  } catch { return 0; }
 }
 
+// The card arrives over a second and takes no clicks until it has: a tap
+// meant as the next shot must not start a new game.
+let overTimer = 0;
 function gameOver() {
-  const top = Math.max(best(), game.level);
-  try { localStorage.setItem(BEST_KEY, String(top)); } catch { /* private mode */ }
+  const key = `${BEST_KEY}:${game.difficulty}`;
+  const top = Math.max(best(key), game.level);
+  try { localStorage.setItem(key, String(top)); } catch { /* private mode */ }
   $('over-level').textContent = game.level;
   $('over-best').textContent = top;
-  $('over').hidden = false;
+  const over = $('over');
+  over.inert = true;
+  over.classList.add('arriving');
+  over.hidden = false;
+  clearTimeout(overTimer);
+  overTimer = setTimeout(() => { over.inert = false; over.classList.remove('arriving'); }, CARD_FADE * 1000);
 }
 
 // --- loop ------------------------------------------------------------------
 
 let last = 0;
 let shownLevel = -1;
-let wasOver = false;
 
 function tick(now) {
   requestAnimationFrame(tick);
-  // A tab that was away comes back with one long frame; play it as a short one.
-  const dt = Math.min((now - last) / 1000, 1 / 30);
+  // The game runs on the clock, not on the frame count: a screen drawing 30
+  // frames a second (a phone saving power) or fewer plays at the same speed as
+  // one drawing 120. A long frame is played as several short steps. Only a
+  // real gap, a tab that was away, is cut short.
+  const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
-  if (!paused) step(game, dt);
-  // Sounds will be made from these. For now they are only cleared.
+  if (!paused) {
+    for (let left = dt; left > 1e-6; left -= 1 / 60) step(game, Math.min(left, 1 / 60));
+  }
+  // Sounds will be made from these. For now only the hold and the feats show.
+  for (const e of game.events) {
+    if (e.type === 'feat') celebrate(e.feat);
+    else if (e.type === 'hold') {
+      hintEl.textContent = 'Field held';
+      hintEl.classList.remove('gone');
+    }
+  }
   game.events.length = 0;
+  if (sweep >= 0 && !paused) {
+    sweep += dt;
+    if (sweep > SWEEP_TIME) sweep = -1;
+  }
+  if (rowParty && !paused) {
+    rowParty.t += dt;
+    if (rowParty.t > CHEER.row) rowParty = null;
+  }
 
   if (game.level !== shownLevel) {
     shownLevel = game.level;
     levelEl.textContent = shownLevel;
   }
-  const over = game.phase === 'over';
-  if (over && !wasOver) gameOver();
-  wasOver = over;
+  // The losing sequence runs on its own clock, menu open or not.
+  if (game.phase === 'over') {
+    overClock += dt;
+    if (!overShown && overClock >= CARD_AT) { overShown = true; gameOver(); }
+  }
   if (gl) draw();
 }
 
@@ -547,6 +756,7 @@ window.bentBB = {
   get game() { return game; },
   get field() { return field; },
   set paused(v) { paused = !!v; },
+  celebrate,
   shoot(angleDeg, power = 1) {
     const a = (angleDeg * Math.PI) / 180, reach = power * game.maxDrag;
     return fire(game, aimFrom(game, Math.cos(a) * reach, -Math.sin(a) * reach));

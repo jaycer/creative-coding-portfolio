@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  gridFor, createGame, aimFrom, fire, step, trace, setGravity, addBrick, BALL_R, GAP,
+  gridFor, createGame, aimFrom, fire, step, trace, setGravity, addBrick, worth, CHEER, BALL_R, GAP,
 } from '../../public/apps/bent-bb/game.js';
 
 // A small seeded generator, so a failure can be played again.
@@ -47,7 +47,7 @@ test('a drag sets direction and force, and never fires below the floor', () => {
 test('the level-1 brick takes one hit and the first volley is one ball', () => {
   const game = createGame(7, 13, seeded(2));
   assert.ok(game.bricks.length >= 1 && game.bricks.length < 7);
-  assert.ok(game.bricks.every((b) => b.hits === (b.bomb ? 2 : 1) && b.row === 1));
+  assert.ok(game.bricks.every((b) => b.hits === worth(b.kind) && b.row === 1));
   fire(game, aimFrom(game, 0, -99));
   for (let i = 0; i < 20; i++) step(game, 1 / 60);
   assert.equal(game.balls.length, 1);
@@ -65,6 +65,7 @@ test('every ball comes home, stays in the field, and never sits inside a brick',
         const angle = (0.1 + 0.8 * rng()) * Math.PI;
         const reach = (0.3 + 0.7 * rng()) * game.maxDrag;
         assert.ok(fire(game, aimFrom(game, Math.cos(angle) * reach, -Math.sin(angle) * reach)));
+        const mark = game.events.length;
         let frames = 0;
         while (game.phase !== 'aim' && game.phase !== 'over') {
           step(game, 1 / 60);
@@ -89,13 +90,15 @@ test('every ball comes home, stays in the field, and never sits inside a brick',
             assert.ok(!inside, `seed ${seed}: ball center inside a brick`);
           }
         }
-        assert.equal(game.level, level + 1);
+        // A halt brick holds the level where it was for one round.
+        const held = game.events.slice(mark).some((e) => e.type === 'hold');
+        assert.equal(game.level, held ? level : level + 1);
         volleys += 1;
       }
     }
     // Each new row carries the number of the round it arrived in.
     for (const b of game.bricks) {
-      if (!b.dying) assert.ok(b.hits >= 1 && b.hits <= b.made * (b.bomb ? 2 : 1));
+      if (!b.dying) assert.ok(b.hits >= 1 && b.hits <= b.made * worth(b.kind));
     }
     if (game.phase === 'over') {
       assert.ok(game.bricks.some((b) => !b.dying && b.row >= rows - 1));
@@ -117,7 +120,7 @@ test('bricks step down one row a round and the new row carries the round', () =>
   for (const b of game.bricks) {
     if (b.dying) continue;
     assert.equal(b.row, b.made === 2 ? 1 : 2);
-    if (b.made === 2) assert.equal(b.hits, b.bomb ? 4 : 2);
+    if (b.made === 2) assert.equal(b.hits, 2 * worth(b.kind));
   }
   assert.ok(hits >= 0);
 });
@@ -193,7 +196,7 @@ function bare(cols = 7, rows = 14) {
 
 test('an explosive brick takes the eight round it, and no more', () => {
   const game = bare();
-  const bomb = addBrick(game, 3, 4, 1, true);
+  const bomb = addBrick(game, 3, 4, 1, 'bomb');
   const ring = [];
   for (let dr = -1; dr <= 1; dr++) {
     for (let dc = -1; dc <= 1; dc++) if (dc || dr) ring.push(addBrick(game, 3 + dc, 4 + dr, 50));
@@ -223,8 +226,8 @@ test('an explosive brick takes the eight round it, and no more', () => {
 
 test('explosive bricks set each other off, and carry twice the number', () => {
   const game = bare();
-  const first = addBrick(game, 2, 4, 1, true);
-  const second = addBrick(game, 3, 4, 9, true);
+  const first = addBrick(game, 2, 4, 1, 'bomb');
+  const second = addBrick(game, 3, 4, 9, 'bomb');
   const beyond = addBrick(game, 4, 4, 50);
   const outside = addBrick(game, 5, 4, 50);
   game.launcherX = 2.5;
@@ -237,8 +240,164 @@ test('explosive bricks set each other off, and carry twice the number', () => {
     const g = createGame(19, 11, seeded(seed));
     for (const b of g.bricks) {
       bricks += 1;
-      if (b.bomb) { bombs += 1; assert.equal(b.hits, 2); } else assert.equal(b.hits, 1);
+      if (b.kind === 'bomb') { bombs += 1; assert.equal(b.hits, 2); } else assert.equal(b.hits, 1);
     }
   }
   assert.ok(bombs / bricks > 0.03 && bombs / bricks < 0.07, `bomb share ${bombs / bricks}`);
+});
+
+// Play one straight-up volley through to the next turn.
+function playOut(game) {
+  fire(game, aimFrom(game, 0, -99));
+  const seen = [];
+  while (game.phase !== 'aim' && game.phase !== 'over') {
+    step(game, 1 / 60);
+    seen.push(...game.events.map((e) => e.type));
+    game.events.length = 0;
+  }
+  return seen;
+}
+
+test('a halt brick holds the field, the level and the balls for one round', () => {
+  const game = bare();
+  game.level = 4;
+  const halt = addBrick(game, 3, 4, 1, 'halt');
+  const others = [addBrick(game, 0, 2, 50), addBrick(game, 6, 7, 50)];
+  game.launcherX = 3.5;
+  const seen = playOut(game);
+  assert.ok(halt.dying && seen.includes('halt') && seen.includes('hold') && !seen.includes('level'));
+  assert.equal(game.level, 4);
+  assert.deepEqual(others.map((b) => b.row), [2, 7]);
+  assert.equal(game.bricks.filter((b) => !b.dying).length, 2, 'no new row');
+  // The round after that is an ordinary one again.
+  fire(game, aimFrom(game, 0, -99));
+  step(game, 1 / 60);
+  assert.equal(game.balls.length + game.queue, 4, 'the same number of balls');
+  while (game.phase !== 'aim' && game.phase !== 'over') step(game, 1 / 60);
+  assert.equal(game.level, 5);
+  assert.deepEqual(others.map((b) => b.row), [3, 8]);
+});
+
+test('a halt brick caught in a blast holds the field too', () => {
+  const game = bare();
+  game.level = 2;
+  addBrick(game, 3, 4, 1, 'bomb');
+  const halt = addBrick(game, 4, 3, 3, 'halt');
+  game.launcherX = 3.5;
+  const seen = playOut(game);
+  assert.ok(halt.dying && seen.includes('hold'));
+  assert.equal(game.level, 2);
+});
+
+test('halt bricks are rare, only on even levels, and carry one and a half times the level', () => {
+  let halts = 0, bricks = 0;
+  // Deal rows through real play: weak shots under gravity that hit nothing.
+  for (let seed = 1; seed <= 120; seed++) {
+    const game = createGame(19, 40, seeded(seed * 31), true);
+    for (let round = 0; round < 12 && game.phase === 'aim'; round++) {
+      fire(game, aimFrom(game, 0, -game.maxDrag * 0.05));
+      while (game.phase !== 'aim' && game.phase !== 'over') step(game, 1 / 30);
+    }
+    for (const b of game.bricks) {
+      bricks += 1;
+      if (b.kind !== 'halt') continue;
+      halts += 1;
+      assert.equal(b.made % 2, 0);
+      assert.equal(b.hits, b.made * 1.5);
+    }
+  }
+  assert.ok(halts > 0 && halts / bricks < 0.02, `halt share ${halts / bricks} of ${bricks}`);
+});
+
+test('easier settings deal fewer bricks', () => {
+  const count = (difficulty) => {
+    let n = 0;
+    for (let seed = 1; seed <= 400; seed++) n += createGame(7, 14, seeded(seed), true, difficulty).bricks.length;
+    return n;
+  };
+  const hard = count('hard'), medium = count('medium'), easy = count('easy');
+  // Medium is a fifth fewer than hard, and easy a fifth fewer than medium.
+  assert.ok(Math.abs(medium / hard - 0.8) < 0.04, `medium ${medium / hard}`);
+  assert.ok(Math.abs(easy / medium - 0.8) < 0.04, `easy ${easy / medium}`);
+});
+
+// playOut, but handing back the feat events themselves.
+function featsOf(game) {
+  fire(game, aimFrom(game, 0, -99));
+  const seen = [];
+  while (game.phase !== 'aim' && game.phase !== 'over') {
+    step(game, 1 / 60);
+    seen.push(...game.events.filter((e) => e.type === 'feat'));
+    game.events.length = 0;
+  }
+  return seen;
+}
+
+test('clearing the newest row is a feat, and clearing the field a greater one', () => {
+  // The newest row goes, an older brick stays: the row feat.
+  let game = bare();
+  game.level = 3;
+  addBrick(game, 3, 1, 1);
+  game.level = 2; addBrick(game, 0, 2, 50); game.level = 3;
+  game.launcherX = 3.5;
+  let seen = featsOf(game);
+  assert.deepEqual(seen.map((e) => e.feat), ['row']);
+  assert.deepEqual([game.rowClears, game.allClears], [1, 0]);
+
+  // Everything goes: the field feat, which counts the row too, announced once.
+  game = bare();
+  game.level = 3;
+  addBrick(game, 3, 1, 1);
+  game.launcherX = 3.5;
+  seen = featsOf(game);
+  assert.deepEqual(seen.map((e) => e.feat), ['all']);
+  assert.ok(seen[0].row && seen[0].all);
+  assert.deepEqual([game.rowClears, game.allClears], [1, 1]);
+
+  // The newest row survives: nothing.
+  game = bare();
+  game.level = 3;
+  addBrick(game, 3, 1, 50);
+  game.launcherX = 3.5;
+  assert.deepEqual(featsOf(game), []);
+});
+
+test('a round replayed under a hold cannot earn the same feat twice', () => {
+  const game = bare();
+  game.level = 4;
+  addBrick(game, 3, 1, 1, 'halt');
+  game.level = 3; const old = addBrick(game, 0, 5, 1); game.level = 4;
+  game.launcherX = 3.5;
+  assert.deepEqual(featsOf(game).map((e) => e.feat), ['row']);
+  assert.equal(game.level, 4, 'held');
+  // The same level again, with its row already gone: no second row feat.
+  game.launcherX = 6.5;
+  assert.deepEqual(featsOf(game), []);
+  assert.equal(game.level, 5);
+  assert.equal(game.rowClears, 1);
+  assert.ok(!old.dying);
+});
+
+test('a feat is given its moment before the next row comes in', () => {
+  const game = bare();
+  game.level = 3;
+  addBrick(game, 3, 1, 1);
+  game.level = 2; const old = addBrick(game, 0, 2, 50); game.level = 3;
+  game.launcherX = 3.5;
+  fire(game, aimFrom(game, 0, -99));
+  while (game.phase === 'volley') step(game, 1 / 60);
+  assert.equal(game.phase, 'cheer');
+  // Nothing has moved and nothing has arrived, for as long as the cheer runs.
+  let waited = 0;
+  while (game.phase === 'cheer') {
+    assert.equal(game.level, 3);
+    assert.equal(old.row, 2);
+    assert.equal(game.bricks.filter((b) => !b.dying).length, 1);
+    step(game, 1 / 60);
+    waited += 1 / 60;
+  }
+  assert.ok(Math.abs(waited - CHEER.row) < 0.05, `waited ${waited}`);
+  assert.equal(game.level, 4);
+  assert.equal(old.row, 3);
+  assert.ok(game.bricks.some((b) => b.made === 4));
 });
