@@ -5,7 +5,8 @@
 // placed by layout() over the rectangle the field was given.
 
 import {
-  createGame, gridFor, aimFrom, fire, step, trace, muzzle, setGravity, worth, DIFFICULTY, CHEER,
+  createGame, COLS, ROWS, aimFrom, fire, step, trace, muzzle, setGravity, worth, armRainbow, armHalt, deleteLine,
+  DIFFICULTY, BANNER,
   BRICK, GAP, BALL_R, TRI_H,
 } from './game.js';
 
@@ -16,11 +17,13 @@ const hudEl = $('hud');
 const hintEl = $('hint');
 const levelEl = $('level');
 const bannerEl = $('banner');
+const trayEl = $('tray');
 const BEST_KEY = 'bent-bb:best';
 const GRAVITY_KEY = 'bent-bb:gravity';
 const DIFFICULTY_KEY = 'bent-bb:difficulty';
 const MONO = getComputedStyle(document.documentElement).getPropertyValue('--mono').trim() || 'monospace';
-const BG = [0x2b / 255, 0x2b / 255, 0x2e / 255];
+const BG = [0x2b / 255, 0x2b / 255, 0x2e / 255];   // the field
+const PAGE = [0x17 / 255, 0x17 / 255, 0x19 / 255]; // everything round it
 
 const gl = canvas.getContext('webgl', { antialias: true, alpha: false });
 
@@ -40,9 +43,10 @@ const TO_CLIP = `
 `;
 
 // A brick: a fill in its own hue, a thin border in a lighter tint of it (two,
-// one inside the other, on an explosive brick; dashed on a halt brick), a
-// ripple from where it was last struck, and the dissolve. The dissolve breaks the brick into a 6 by 6 of small
-// squares that shrink to nothing in a wave spreading from the last strike.
+// one inside the other, on an explosive brick), a ripple from where it was
+// last struck, and the dissolve. The dissolve breaks the brick into a 6 by 6
+// of small squares that shrink to nothing in a wave spreading from the last
+// strike, or from the middle of the blast that took it.
 const BRICK_VS = `
 attribute vec2 a_pos; attribute vec2 a_uv; attribute vec4 a_fx; attribute vec3 a_misc; attribute vec3 a_tint; attribute vec3 a_edge;
 uniform vec2 u_res;
@@ -52,7 +56,6 @@ const BRICK_FS = `${HEAD}
 varying vec2 v_uv; varying vec4 v_fx; varying vec3 v_misc; varying vec3 v_tint; varying vec3 v_edge;
 uniform float u_bw;  // border width, in uv (the brick is -1..1)
 uniform float u_aa;  // one device pixel, in uv
-uniform float u_fade; // the whole field's alpha, for the game-over pulse
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void main() {
   vec2 uv = v_uv;
@@ -66,15 +69,10 @@ void main() {
   // The second line of an explosive brick, two border widths in from the first.
   float inner = smoothstep(u_bw * 3.0 - u_aa * 0.5, u_bw * 3.0 + u_aa * 0.5, edge)
     * (1.0 - smoothstep(u_bw * 4.0 - u_aa * 0.5, u_bw * 4.0 + u_aa * 0.5, edge));
-  // misc.z is the kind: 0 plain, 1 explosive, 2 halt, 3 a piece of the row
-  // banner, which has no border at all. A halt brick's border is broken into
-  // dashes, three gaps a side, meeting whole at the corners.
+  // misc.z is the kind: 0 plain, 1 explosive, 3 a piece of a banner, which
+  // has no border at all.
   float bomb = 1.0 - step(0.5, abs(v_misc.z - 1.0));
-  float halt = 1.0 - step(0.5, abs(v_misc.z - 2.0));
   border *= 1.0 - step(2.5, v_misc.z);
-  float along = abs(uv.x) > abs(uv.y) ? uv.y : uv.x;
-  float dash = smoothstep(-u_aa * 8.0, u_aa * 8.0, -cos(along * 9.42478));
-  border *= mix(1.0, dash, halt);
   col = mix(col, v_edge, max(border, inner * bomb));
   float a = 1.0;
   if (gone > 0.0) {
@@ -94,7 +92,7 @@ void main() {
     float line = smoothstep(size - lw - aa, size - lw, m) * min(1.0, p * 6.0);
     col = mix(col, v_edge, line);
   }
-  a *= v_misc.y * u_fade;
+  a *= v_misc.y;
   gl_FragColor = vec4(col * a, a);
 }`;
 
@@ -264,24 +262,39 @@ function lockSettings() {
 
 function space() {
   const top = document.querySelector('.bar').offsetHeight || 54;
-  const side = 10, bottom = 40;
+  // Under the field: the score line, then the tray of power-ups.
+  const side = 10, bottom = 96;
   return { x: side, y: top, w: Math.max(60, view.w - side * 2), h: Math.max(60, view.h - top - bottom) };
 }
 
 function untouched() {
-  return !game || (game.level === 1 && game.phase === 'aim');
+  return !game || (!game.touched && game.phase === 'aim');
 }
 
-function newGame() {
-  const s = space();
-  const { cols, rows } = gridFor(s.w, s.h);
-  game = createGame(cols, rows, Math.random, gravityEl.checked, difficulty);
+// Where the next game starts. Level 1 with nothing in hand, unless the last
+// one was lost with a save: then the level it was lost on, and whatever saves
+// were left over.
+let start = { level: 1, saves: 0 };
+function makeGame() {
+  const g = createGame(COLS, ROWS, Math.random, gravityEl.checked, difficulty, start.level);
+  g.powers.save = start.saves;
+  return g;
+}
+
+function newGame(from = { level: 1, saves: 0 }) {
+  start = from;
+  picking = null;
+  pickIndex = -1;
+  hintEl.textContent = 'Drag to aim';
+  game = makeGame();
   drag = null;
   shownLevel = -1;
   overClock = 0;
   overShown = false;
   sweep = -1;
-  rowParty = null;
+  banner = null;
+  banners.length = 0;
+  for (const key of Object.keys(pending)) pending[key] = 0;
   bannerEl.classList.remove('show');
   $('over').hidden = true;
   layout();
@@ -295,12 +308,7 @@ function layout() {
   canvas.height = Math.round(view.h * view.dpr);
 
   const s = space();
-  // A game that has not been played yet takes the shape of the new window. One
-  // that has keeps its grid, and the grid is fitted inside whatever it is given.
-  if (untouched()) {
-    const { cols, rows } = gridFor(s.w, s.h);
-    if (!game || cols !== game.cols || rows !== game.rows) game = createGame(cols, rows, Math.random, gravityEl.checked, difficulty);
-  }
+  if (!game) game = makeGame();
   // Whole pixels, so borders land on the pixel grid and stay sharp.
   field.cell = Math.max(4, Math.floor(Math.min(s.w / game.cols, s.h / game.rows)));
   field.w = field.cell * game.cols;
@@ -309,9 +317,13 @@ function layout() {
   field.y = s.y + Math.round((s.h - field.h) / 2);
 
   frameEl.style.cssText = `left:${field.x - 1}px;top:${field.y - 1}px;width:${field.w + 2}px;height:${field.h + 2}px`;
-  hudEl.style.cssText = `left:${field.x}px;top:${field.y + field.h + 9}px;width:${field.w}px`;
-  bannerEl.style.left = `${field.x}px`;
-  bannerEl.style.width = `${field.w}px`;
+  hudEl.style.cssText = `left:${field.x}px;top:${field.y + field.h + 7}px;width:${field.w}px`;
+  // A slot in the tray is a brick, at the pitch the bricks are at, up to the
+  // size a finger needs and no further.
+  const slot = Math.min(Math.round(BRICK * field.cell), 44);
+  trayEl.style.cssText = `left:${field.x}px;top:${field.y + field.h + 41}px;width:${field.w}px;`
+    + `--slot:${slot}px;--gap:${Math.max(4, Math.round((slot * GAP) / BRICK))}px`;
+  $('over').style.setProperty('--field-w', `${field.w + 2}px`);
   placeBanner();
   document.body.classList.add('placed');
   buildAtlas();
@@ -368,35 +380,45 @@ function hsl(hue, sat, light) {
 function colors(row, brick) {
   const depth = Math.min(1, Math.max(0, (row - 1) / Math.max(1, game.rows - 3)));
   const full = game.level * worth(brick.kind);
-  const share = Math.min(1, Math.max(1, brick.hits) / full);
+  // A brick a blast is on its way to keeps the color it had.
+  const share = Math.min(1, Math.max(1, brick.hits || brick.was) / full);
   const hue = (1 - depth) * (170 + 80 * share);
   return { fill: hsl(hue, 0.7, 0.3), edge: hsl(hue, 0.9, 0.8) };
 }
 
 // A fresh brick in the top row, which is what every brick of a newest row is
-// when it arrives: the row banner takes its colors from this.
+// when it arrives: the banners take their colors from this.
 const NEW_ROW = { fill: hsl(250, 0.7, 0.3), edge: hsl(250, 0.9, 0.8), text: hsl(250, 1, 0.92) };
 
 // A capsule from (ax, ay) to (bx, by), all in CSS pixels.
-function capsule(ax, ay, bx, by, r, alpha, tailScale = 1, tailAlpha = alpha, stroke = 0) {
+function capsule(ax, ay, bx, by, r, alpha, tailScale = 1, tailAlpha = alpha, stroke = 0, color = WHITE) {
   const pad = r + 1.5;
   quad(shapeP,
     Math.min(ax, bx) - pad, Math.min(ay, by) - pad, Math.max(ax, bx) + pad, Math.max(ay, by) + pad,
-    () => [], [ax, ay, bx, by, r, tailScale, tailAlpha, stroke, ...WHITE, alpha]);
+    () => [], [ax, ay, bx, by, r, tailScale, tailAlpha, stroke, ...color, alpha]);
 }
 
 function draw() {
   gl.viewport(0, 0, canvas.width, canvas.height);
-  gl.clearColor(BG[0], BG[1], BG[2], 1);
+  gl.clearColor(PAGE[0], PAGE[1], PAGE[2], 1);
   gl.clear(gl.COLOR_BUFFER_BIT);
+  // The field keeps its own, lighter color.
+  quad(flatP, field.x, field.y, field.x + field.w, field.y + field.h, () => [], []);
+  gl.useProgram(flatP.p);
+  gl.uniform4f(flatP.uniforms.u_color, BG[0], BG[1], BG[2], 1);
+  flush(flatP);
 
   const cell = field.cell;
   const side = BRICK * cell;
   // Bricks ease down a row while the round turns over.
   const s = game.slide;
   const lift = game.phase === 'advance' && !game.holding ? s * s * (3 - 2 * s) : 0;
-  // Once the game is lost the bricks breathe slowly in and out.
-  const fade = game.phase === 'over' ? 0.6 + 0.4 * Math.cos((overClock * Math.PI * 2) / 3.6) : 1;
+  // Once the game is lost the bricks fade out and back one by one, each a
+  // little behind the one before it, so the fading rolls across the field
+  // corner to corner. It eases in from fully lit.
+  const over = game.phase === 'over' ? Math.min(1, overClock / 1.5) : 0;
+  const fadeOf = (b) => 1 - over * 0.75
+    * (0.5 - 0.5 * Math.cos(Math.PI * 2 * (overClock / FADE_CYCLE - (b.col + b.row) * 0.09 - b.seed * 0.12)));
 
   // A cleared field: every cell lights in turn, corner to corner, through the
   // whole rainbow. They go into the batch ahead of the bricks, so the new row
@@ -417,22 +439,31 @@ function draw() {
     }
   }
 
-  // A cleared newest row: one solid bar where the row was, edge to edge, in
-  // the color the row's own bricks were. It arrives and leaves the way a
-  // brick dissolves, as ONE wave running the length of the bar, left to
-  // right. The bar is a piece per column butted together; each piece is told
-  // the wave started at the far end of the whole bar, not at its own edge, so
-  // the pieces do not each run a wave of their own. The words sit on top, in
-  // the DOM.
-  if (rowParty) {
-    const t = rowParty.t, n = game.cols;
+  // Choosing a line to delete: the row or column under the pointer is lit.
+  if (picking && pickIndex >= 0) {
+    const row = picking === 'row';
+    quad(bricksP,
+      row ? X(0) : X(pickIndex), row ? Y(pickIndex) : Y(0),
+      row ? X(game.cols) : X(pickIndex + 1), row ? Y(pickIndex + 1) : Y(game.rows - 1),
+      (u, v) => [u * 2 - 1, v * 2 - 1],
+      [0, 0, 0, 0, 0, 0.2 + 0.06 * Math.sin(clock * 7), 3, 1, 1, 1, 1, 1, 1]);
+  }
+
+  // A banner: one solid bar across the top row, edge to edge, in the color a
+  // new row's bricks are. It arrives and leaves the way a brick dissolves, as
+  // ONE wave running the length of the bar, left to right. The bar is a piece
+  // per column butted together; each piece is told the wave started at the
+  // far end of the whole bar, not at its own edge, so the pieces do not each
+  // run a wave of their own. The words sit on top, in the DOM.
+  if (banner) {
+    const t = banner.t, n = game.cols;
     const y0 = Math.round(Y(1 + GAP / 2));
     const { fill, edge } = NEW_ROW;
     // The shader delays each small square by 0.28 per unit from the origin
     // (a piece is 2 units wide) plus up to 0.2, then takes 0.5 to shrink it.
     const full = 0.28 * n + 0.6;
-    const arrive = Math.min(1, t / ROW_IN);
-    const leave = Math.min(1, Math.max(0, (t - (CHEER.row - ROW_OUT)) / ROW_OUT));
+    const arrive = Math.min(1, t / BAR_IN);
+    const leave = Math.min(1, Math.max(0, (t - (BANNER - BAR_OUT)) / BAR_OUT));
     // Arriving is the dissolve run backward from the right-hand end.
     const gone = (leave > 0 ? leave : 1 - arrive) * full;
     for (let c = 0; c < n && gone < full; c++) {
@@ -449,11 +480,15 @@ function draw() {
     const row = b.row - (b.dying ? 0 : lift);
     const y0 = Math.round(Y(row + GAP / 2));
     const { fill, edge } = colors(row, b);
+    const fade = over ? fadeOf(b) : 1;
     quad(bricksP, x0, y0, x0 + side, y0 + side,
       (u, v) => [u * 2 - 1, v * 2 - 1],
-      [b.flash, b.dissolve, b.hx, b.hy, b.seed, b.born, b.kind === 'bomb' ? 1 : b.kind === 'halt' ? 2 : 0, ...fill, ...edge]);
-    if (b.hits <= 0) continue;
-    const text = String(b.hits);
+      [b.flash, b.dissolve, b.hx, b.hy, b.seed, b.born * fade, b.kind === 'bomb' ? 1 : 0, ...fill, ...edge]);
+    // A brick waiting on a blast or a delete shows its number until the wave
+    // gets to it.
+    const shown = b.hits > 0 ? b.hits : b.dying && !b.lit ? b.was : 0;
+    if (shown <= 0) continue;
+    const text = String(shown);
     // Up to three digits at full size; anything longer is squeezed to fit.
     const k = Math.min(1, (side * 0.8) / (text.length * gw));
     const w = gw * k, h = gh * k;
@@ -470,7 +505,6 @@ function draw() {
   gl.useProgram(bricksP.p);
   gl.uniform1f(bricksP.uniforms.u_bw, (2 * Math.max(1, side * 0.03)) / side);
   gl.uniform1f(bricksP.uniforms.u_aa, 2 / (side * view.dpr));
-  gl.uniform1f(bricksP.uniforms.u_fade, fade);
   flush(bricksP);
   gl.useProgram(textP.p);
   gl.activeTexture(gl.TEXTURE0);
@@ -491,7 +525,9 @@ function draw() {
       const pts = trace(game, drag.shot);
       for (let i = 0; i < pts.length; i += 2) {
         const fade = 0.75 * (1 - i / 2 / 26);
-        capsule(X(pts[i]), Y(pts[i + 1]), X(pts[i]), Y(pts[i + 1]), r * 0.6, fade);
+        // With rainbow balls chosen, the path they will take is in their colors.
+        const color = game.armed ? hsl((clock * 300 + i * 9) % 360, 0.9, 0.68) : WHITE;
+        capsule(X(pts[i]), Y(pts[i + 1]), X(pts[i]), Y(pts[i + 1]), r * 0.6, fade, 1, fade, 0, color);
       }
     } else {
       // Too close to the triangle to be a shot. Letting go here does nothing.
@@ -505,15 +541,17 @@ function draw() {
 
   // Balls are cut off at the edge of the field, which is all a sinking ball
   // needs: it keeps going down and the floor line takes it.
-  for (const ball of game.balls) {
-    if (ball.state === 'home') continue;
+  game.balls.forEach((ball, i) => {
+    if (ball.state === 'home') return;
     const bx = X(ball.x), by = Y(ball.y);
+    // Rainbow balls run through the hues, each a step behind the one before.
+    const color = game.rainbow ? hsl((clock * 300 + i * 47) % 360, 0.9, 0.68) : WHITE;
     if (ball.state === 'flying') {
       const t = 0.028;
-      capsule(bx - ball.vx * t * cell, by - ball.vy * t * cell, bx, by, r, 0.4, 0.15, 0);
+      capsule(bx - ball.vx * t * cell, by - ball.vy * t * cell, bx, by, r, 0.4, 0.15, 0, 0, color);
     }
-    capsule(bx, by, bx, by, r, 1);
-  }
+    capsule(bx, by, bx, by, r, 1, 1, 1, 0, color);
+  });
   gl.enable(gl.SCISSOR_TEST);
   gl.scissor(Math.round(field.x * view.dpr), canvas.height - Math.round((field.y + field.h) * view.dpr),
     Math.round(field.w * view.dpr), Math.round(field.h * view.dpr));
@@ -550,50 +588,53 @@ function draw() {
   flush(flatP);
 }
 
-// The celebrations. The rules hold the round still for CHEER seconds while
-// one runs, so both are over before the next row comes in.
-//
-// A cleared field gets a strip across the middle and the rainbow sweep. A
-// cleared newest row is announced where that row was: the top row.
-const SWEEP_TIME = CHEER.all;
-const ROW_IN = 0.5, ROW_OUT = 0.55; // the wave's run along the bar, each way
-let sweep = -1;      // seconds into the sweep, or -1
-let rowParty = null; // { t }
+// The banners. Every one is the same bar in the same place, the top row,
+// which is always empty when one is shown: a feat, then what it earned. They
+// run one after another, BANNER seconds each, and the rules hold the round
+// still until both are done. A cleared field gets the rainbow sweep as well.
+const SWEEP_TIME = 1.6;
+const BAR_IN = 0.4, BAR_OUT = 0.45; // the wave's run along the bar, each way
+let sweep = -1;     // seconds into the sweep, or -1
+let banner = null;  // the one showing: { t, text, powers }
+const banners = []; // the ones still to come
+// What has been earned but not yet announced. The tray shows a power-up when
+// its banner does, not before.
+const pending = { rainbow: 0, row: 0, column: 0, halt: 0, save: 0 };
+bannerEl.style.color = `rgb(${NEW_ROW.text.map((v) => Math.round(v * 255)).join(' ')})`;
+
 function celebrate(feat) {
-  bannerEl.classList.remove('show', 'on-row');
-  if (feat === 'all') {
-    bannerEl.textContent = 'Field Cleared!';
-    bannerEl.style.color = '';
-    rowParty = null;
-    sweep = 0;
-  } else {
-    bannerEl.textContent = 'Newest Row Cleared!';
-    bannerEl.classList.add('on-row');
-    rowParty = { t: 0 };
-    bannerEl.style.color = `rgb(${NEW_ROW.text.map((v) => Math.round(v * 255)).join(' ')})`;
-  }
+  banners.push({ text: feat === 'all' ? 'Field Cleared!' : 'Newest Row Cleared!', powers: [] });
+  if (feat === 'all') sweep = 0;
+}
+function announce(powers) {
+  for (const key of powers) pending[key] += 1;
+  banners.push({ text: `+${powers.length} Power Up${powers.length > 1 ? 's' : ''}`, powers });
+}
+function nextBanner() {
+  banner = banners.shift() || null;
+  bannerEl.classList.remove('show');
+  if (!banner) return;
+  banner.t = 0;
+  for (const key of banner.powers) pending[key] -= 1;
+  if (banner.powers.length) renderTray(true, banner.powers);
+  bannerEl.textContent = banner.text;
   placeBanner();
   void bannerEl.offsetWidth; // so the animation starts over
   bannerEl.classList.add('show');
 }
 function placeBanner() {
-  const side = BRICK * field.cell;
+  // One brick tall, on the row, the words as large as the field has room for.
   bannerEl.style.left = `${field.x}px`;
   bannerEl.style.width = `${field.w}px`;
-  if (bannerEl.classList.contains('on-row') && rowParty) {
-    // One brick tall, on the row, the words as large as the field has room for.
-    bannerEl.style.top = `${Math.round(field.y + (1 + GAP / 2) * field.cell)}px`;
-    bannerEl.style.height = bannerEl.style.lineHeight = `${side}px`;
-    bannerEl.style.fontSize = `${Math.min(17, (field.w * 0.92) / 12.5)}px`;
-  } else {
-    bannerEl.style.top = `${field.y + Math.round(field.h * 0.4)}px`;
-    bannerEl.style.height = bannerEl.style.lineHeight = bannerEl.style.fontSize = '';
-  }
+  bannerEl.style.top = `${Math.round(field.y + (1 + GAP / 2) * field.cell)}px`;
+  bannerEl.style.height = bannerEl.style.lineHeight = `${BRICK * field.cell}px`;
+  bannerEl.style.fontSize = `${Math.min(17, (field.w * 0.92) / 12.5)}px`;
 }
 
 // The losing sequence, in seconds from the moment the game is lost: the
 // triangle reddens, bursts, and the card starts to arrive as the shards go.
 const REDDEN = 0.35, BURST = 0.6, CARD_AT = 0.8, CARD_FADE = 1;
+const FADE_CYCLE = 6; // seconds for one brick to fade out and back
 let overClock = 0;
 let overShown = false;
 
@@ -609,6 +650,31 @@ function shards(t, depth) {
 
 let drag = null; // { id, px, py, shot }
 let paused = false;
+let clock = 0;   // seconds, for the things that only shimmer
+// Spending a delete: which kind is being placed, the line under the pointer
+// (-1 for none), and the pointer that is placing it.
+let picking = null;
+let pickIndex = -1;
+let pickId = null;
+
+function pickAt(e) {
+  const gx = Math.floor((e.clientX - field.x) / field.cell), gy = Math.floor((e.clientY - field.y) / field.cell);
+  const inside = gx >= 0 && gx < game.cols && gy >= 0 && gy < game.rows - 1;
+  pickIndex = inside ? (picking === 'row' ? gy : gx) : -1;
+}
+function setPicking(kind) {
+  picking = kind;
+  pickIndex = -1;
+  pickId = null;
+  drag = null;
+  if (kind) {
+    hintEl.textContent = kind === 'row' ? 'Tap a row' : 'Tap a column';
+    hintEl.classList.remove('gone');
+  } else {
+    hintEl.classList.add('gone');
+  }
+  renderTray(true);
+}
 
 function aimAt(e) {
   if (!drag) return;
@@ -620,6 +686,13 @@ function aimAt(e) {
 
 canvas.addEventListener('pointerdown', (e) => {
   if (paused || drag || game.phase !== 'aim' || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (picking) {
+    pickId = e.pointerId;
+    canvas.setPointerCapture(e.pointerId);
+    pickAt(e);
+    e.preventDefault();
+    return;
+  }
   drag = { id: e.pointerId, px: 0, py: 0, shot: null };
   canvas.setPointerCapture(e.pointerId);
   aimAt(e);
@@ -627,8 +700,19 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 canvas.addEventListener('pointermove', (e) => {
   if (drag && e.pointerId === drag.id) aimAt(e);
+  // A mouse lights the line before it is pressed; a finger while it is down.
+  else if (picking && (pickId === null ? e.pointerType === 'mouse' : e.pointerId === pickId)) pickAt(e);
 });
 canvas.addEventListener('pointerup', (e) => {
+  if (picking && e.pointerId === pickId) {
+    pickAt(e);
+    pickId = null;
+    // An empty line, or a release off the field, spends nothing and the
+    // choice stays open.
+    if (pickIndex >= 0 && deleteLine(game, picking, pickIndex)) setPicking(null);
+    else if (e.pointerType !== 'mouse') pickIndex = -1;
+    return;
+  }
   if (!drag || e.pointerId !== drag.id) return;
   aimAt(e);
   if (fire(game, drag.shot)) hintEl.classList.add('gone');
@@ -636,6 +720,76 @@ canvas.addEventListener('pointerup', (e) => {
 });
 canvas.addEventListener('pointercancel', (e) => {
   if (drag && e.pointerId === drag.id) drag = null;
+  if (e.pointerId === pickId) { pickId = null; pickIndex = -1; }
+});
+
+// --- power-ups -------------------------------------------------------------
+// The tray under the score line has a slot for each power-up, always in the
+// same place, empty until one is in hand, with a count in its corner past one.
+// Rainbow balls and a hold are switched on for the next volley and can be
+// switched back off. A delete is picked up, then put down on the field;
+// picking it up again puts it away. A save is only shown: it is spent by
+// losing. One power-up a turn: choosing one puts the others back, and once a
+// delete has been spent the rest are out of reach until the next turn.
+const svg = (shapes) => `<svg class="ico" viewBox="0 0 14 14" aria-hidden="true">${shapes}</svg>`;
+const POWERS = {
+  rainbow: { label: 'Rainbow balls', icon: '<span class="ico rainbow"></span>' },
+  row: { label: 'Delete a row', icon: svg('<rect x="0" y="5" width="4" height="4"/><rect x="5" y="5" width="4" height="4"/><rect x="10" y="5" width="4" height="4"/>') },
+  column: { label: 'Delete a column', icon: svg('<rect x="5" y="0" width="4" height="4"/><rect x="5" y="5" width="4" height="4"/><rect x="5" y="10" width="4" height="4"/>') },
+  halt: { label: 'Hold the field', icon: svg('<rect x="2.5" y="1.5" width="3.2" height="11"/><rect x="8.3" y="1.5" width="3.2" height="11"/>') },
+  save: { label: 'Progress save', icon: svg('<path d="M3 1h8v12l-4-3.2L3 13z"/>') },
+};
+const slots = {};
+for (const key of Object.keys(POWERS)) {
+  const { icon } = POWERS[key];
+  const el = document.createElement(key === 'save' ? 'span' : 'button');
+  el.className = `power ${key}`;
+  el.innerHTML = `${icon}<b></b>`;
+  if (key === 'save') el.setAttribute('role', 'img');
+  else { el.type = 'button'; el.dataset.power = key; }
+  trayEl.append(el);
+  slots[key] = el;
+}
+const isOn = (key) => (key === 'rainbow' ? game.armed : key === 'halt' ? game.holdArmed : picking === key);
+let traySig = '';
+function renderTray(force = false, pop = []) {
+  const have = (key) => game.powers[key] - pending[key];
+  const sig = Object.keys(POWERS).map((key) => `${have(key)}${isOn(key) ? '!' : ''}`).join() + game.usedPower;
+  if (sig === traySig && !force && !pop.length) return;
+  traySig = sig;
+  for (const key of Object.keys(POWERS)) {
+    const el = slots[key], n = have(key), { label } = POWERS[key];
+    el.classList.toggle('empty', n <= 0);
+    el.lastChild.textContent = n > 1 ? n : '';
+    el.title = label;
+    el.setAttribute('aria-label', n > 1 ? `${label}, ${n}` : n === 1 ? label : `${label}, none`);
+    if (key !== 'save') {
+      el.disabled = n <= 0 || game.usedPower;
+      el.classList.toggle('spent', n > 0 && game.usedPower);
+      const on = n > 0 && isOn(key);
+      el.classList.toggle('on', on);
+      el.setAttribute('aria-pressed', String(on));
+    }
+    if (pop.includes(key)) {
+      el.classList.remove('pop');
+      void el.offsetWidth; // so the animation starts over
+      el.classList.add('pop');
+    }
+  }
+}
+trayEl.addEventListener('click', (e) => {
+  const el = e.target.closest('button[data-power]');
+  if (!el || el.disabled || paused || game.phase !== 'aim') return;
+  const key = el.dataset.power;
+  if (key === 'rainbow' || key === 'halt') {
+    if (picking) setPicking(null);
+    if (key === 'rainbow') armRainbow(game); else armHalt(game);
+    renderTray();
+  } else {
+    armRainbow(game, false);
+    armHalt(game, false);
+    setPicking(picking === key ? null : key);
+  }
 });
 // The browser's own gestures have no business on the field.
 for (const type of ['contextmenu', 'gesturestart', 'dblclick']) {
@@ -668,11 +822,14 @@ $('over-menu-btn').addEventListener('click', openMenu);
 $('close-btn').addEventListener('click', closeMenu);
 $('done-btn').addEventListener('click', closeMenu);
 $('restart-btn').addEventListener('click', () => { newGame(); closeMenu(); });
-$('again-btn').addEventListener('click', newGame);
+// After a loss with a save in hand, the next game picks up at that level.
+$('again-btn').addEventListener('click', () => {
+  newGame(game.powers.save > 0 ? { level: game.level, saves: game.powers.save - 1 } : undefined);
+});
 scrim.addEventListener('click', (e) => { if (e.target === scrim) closeMenu(); });
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (drag) drag = null; else if (!scrim.hidden) closeMenu();
+  if (drag) drag = null; else if (picking) setPicking(null); else if (!scrim.hidden) closeMenu();
 });
 
 // The best level is kept for each difficulty. Scores from before there was a
@@ -692,6 +849,10 @@ function gameOver() {
   try { localStorage.setItem(key, String(top)); } catch { /* private mode */ }
   $('over-level').textContent = game.level;
   $('over-best').textContent = top;
+  const saved = game.powers.save > 0;
+  $('over-save').hidden = !saved;
+  $('over-save-level').textContent = game.level;
+  $('again-btn').textContent = saved ? 'Continue' : 'Play Again';
   const over = $('over');
   over.inert = true;
   over.classList.add('arriving');
@@ -717,22 +878,29 @@ function tick(now) {
     for (let left = dt; left > 1e-6; left -= 1 / 60) step(game, Math.min(left, 1 / 60));
   }
   // Sounds will be made from these. For now only the hold and the feats show.
+  const earned = [];
   for (const e of game.events) {
     if (e.type === 'feat') celebrate(e.feat);
+    else if (e.type === 'award') earned.push(e.power);
     else if (e.type === 'hold') {
       hintEl.textContent = 'Field held';
       hintEl.classList.remove('gone');
     }
   }
+  if (earned.length) announce(earned);
   game.events.length = 0;
+  clock += dt;
+  renderTray();
+  trayEl.classList.toggle('off', game.phase !== 'aim');
   if (sweep >= 0 && !paused) {
     sweep += dt;
     if (sweep > SWEEP_TIME) sweep = -1;
   }
-  if (rowParty && !paused) {
-    rowParty.t += dt;
-    if (rowParty.t > CHEER.row) rowParty = null;
+  if (banner && !paused) {
+    banner.t += dt;
+    if (banner.t >= BANNER) banner = null;
   }
+  if (!banner && banners.length) nextBanner();
 
   if (game.level !== shownLevel) {
     shownLevel = game.level;
@@ -749,6 +917,11 @@ function tick(now) {
 window.addEventListener('resize', layout);
 window.addEventListener('orientationchange', layout);
 newGame();
+// The digits' own face is only fetched once something asks for it, and the
+// atlas, being a canvas, does not ask: draw the numbers again when it is in.
+if (document.fonts) {
+  document.fonts.load(`700 16px ${MONO}`, '0123456789').then(() => { atlas.px = 0; buildAtlas(); }, () => {});
+}
 requestAnimationFrame((t) => { last = t; tick(t); });
 
 // A handle for the headless harness and the console. Not used by the page.
@@ -757,6 +930,8 @@ window.bentBB = {
   get field() { return field; },
   set paused(v) { paused = !!v; },
   celebrate,
+  give(power, n = 1) { game.powers[power] += n; },
+  get picking() { return picking; },
   shoot(angleDeg, power = 1) {
     const a = (angleDeg * Math.PI) / 180, reach = power * game.maxDrag;
     return fire(game, aimFrom(game, Math.cos(a) * reach, -Math.sin(a) * reach));

@@ -8,7 +8,7 @@
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-title" content="Bent BB" />
     <meta name="description" content="A brick breaker drawn in WebGL. Drag from the triangle to aim, release to fire. Each level adds a ball and a tougher row of bricks." />
-    <meta name="theme-color" content="#2b2b2e" />
+    <meta name="theme-color" content="#171719" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Jayce Renner — Creative Coding" />
     <meta property="og:title" content="Bent BB" />
@@ -22,11 +22,28 @@
     <meta name="twitter:description" content="A brick breaker drawn in WebGL. Drag from the triangle to aim, release to fire. Each level adds a ball and a tougher row of bricks." />
     <meta name="twitter:image" content="%SITE_URL%/og/bent-bb.jpg" />
     <style>
+      /* The digits, and only the digits, come from a face whose zero is a plain
+         oval. Every monospace face in the stack below puts a slash or a dot
+         through it, and at the size of a brick's number that reads as an 8. */
+      @font-face {
+        font-family: 'Bent Digits';
+        font-weight: 400;
+        src: local('HelveticaNeue'), local('Helvetica Neue'), local('ArialMT'), local('Arial'), local('Roboto');
+        unicode-range: U+30-39;
+      }
+      @font-face {
+        font-family: 'Bent Digits';
+        font-weight: 700;
+        src: local('HelveticaNeue-Bold'), local('Helvetica Neue Bold'), local('Arial-BoldMT'), local('Arial Bold'), local('Roboto Bold'), local('Roboto-Bold');
+        unicode-range: U+30-39;
+      }
       :root {
-        --bg: #2b2b2e;
+        /* The page is darker than the field, which the game paints in its own
+           color, so the field is what the eye rests on. */
+        --bg: #171719;
         /* Every piece of text in the app is in this stack, and the numbers on
            the bricks are drawn from it too. */
-        --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+        --mono: 'Bent Digits', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
       }
       * { box-sizing: border-box; }
       /* Nothing on this page scrolls, sideways or otherwise: the body is pinned
@@ -69,9 +86,10 @@
       #hud {
         position: fixed;
         display: flex;
-        align-items: baseline;
+        align-items: center;
         justify-content: space-between;
         gap: 12px;
+        height: 26px;
         font-size: 0.8rem;
         letter-spacing: 0.08em;
         text-transform: uppercase;
@@ -81,49 +99,78 @@
       /* Neither has a place until the game has measured the window, so
          neither is shown until it has: the score does not flash at the top of
          the page while the script loads. */
-      #frame, #hud { visibility: hidden; }
-      body.placed #frame, body.placed #hud { visibility: visible; }
+      #frame, #hud, #tray { visibility: hidden; }
+      body.placed #frame, body.placed #hud, body.placed #tray { visibility: visible; }
+      /* The power-ups, on their own line under the score, far enough from the
+         field that a miss is not a shot. Each has its own slot, the size of a
+         brick, which is empty until there is one in hand. The whole strip
+         takes the touch, so a near miss does nothing. */
+      #tray {
+        position: fixed;
+        display: flex;
+        justify-content: center;
+        gap: var(--gap, 5px);
+        height: var(--slot, 40px);
+        pointer-events: auto;
+        touch-action: none;
+        transition: opacity 0.2s ease;
+      }
+      #tray.off { opacity: 0.45; pointer-events: none; }
+      #tray .power {
+        position: relative;
+        display: grid;
+        place-items: center;
+        box-sizing: border-box;
+        width: var(--slot, 40px);
+        height: var(--slot, 40px);
+        padding: 0;
+        font: inherit;
+        color: #fff;
+        background: none;
+        border: 1px solid rgba(255,255,255,0.4);
+      }
+      #tray button.power { cursor: pointer; }
+      #tray button.power.on { color: #000; background: #fff; border-color: #fff; }
+      #tray .power.save { border-style: dashed; }
+      #tray .power.empty { border-color: rgba(255,255,255,0.13); cursor: default; }
+      #tray .power.empty .ico { visibility: hidden; }
+      /* In hand, but the turn's one power-up has been used. */
+      #tray .power.spent { opacity: 0.35; cursor: default; }
+      /* The count has its own corner, so the icon never moves for it. */
+      #tray .power b {
+        position: absolute;
+        right: 3px;
+        bottom: 1px;
+        font-size: calc(var(--slot, 40px) * 0.27);
+        line-height: 1.1;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      #tray .ico { display: block; width: 46%; height: 46%; fill: currentColor; }
+      #tray .ico.rainbow { border-radius: 50%; background: conic-gradient(#ff5a5a, #ffd24a, #6be36b, #4ad2ff, #8a6bff, #ff5ad2, #ff5a5a); }
+      #tray .power.pop .ico { animation: pop 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.4); }
+      @keyframes pop { from { transform: scale(0.2); opacity: 0; } }
       #hint { opacity: 0.55; transition: opacity 0.4s ease; }
       #hint.gone { opacity: 0; }
       #score { margin-left: auto; text-align: right; }
       #score span { opacity: 0.55; }
       #score b { font-weight: 600; font-variant-numeric: tabular-nums; }
 
-      /* The banner a feat is announced on: a strip across the field that opens,
-         holds and fades without getting in the way of the next shot. */
+      /* The words of a banner. The bar itself is bricks of light, drawn on the
+         field across the top row; the words come in once the bar has and
+         leave as it does. */
       #banner {
         position: fixed;
-        padding: 11px 0;
-        font-size: 1rem;
         font-weight: 600;
-        letter-spacing: 0.12em;
-        text-indent: 0.12em;
+        letter-spacing: 0.04em;
+        text-indent: 0.04em;
         text-align: center;
         white-space: nowrap;
-        background: rgba(0,0,0,0.62);
-        border-top: 1px solid rgba(255,255,255,0.55);
-        border-bottom: 1px solid rgba(255,255,255,0.55);
         opacity: 0;
         pointer-events: none;
       }
-      #banner.show { animation: banner 1.6s ease both; }
-      /* On a cleared row the bricks of light are the banner; this is only the
-         words, which come in once the bricks have and leave as they do. */
-      #banner.on-row {
-        padding: 0;
-        letter-spacing: 0.04em;
-        text-indent: 0.04em;
-        background: none;
-        border: 0;
-      }
-      #banner.on-row.show { animation: banner-row 1.5s ease both; }
-      @keyframes banner-row { 0%, 15% { opacity: 0; } 32%, 68% { opacity: 1; } 88%, 100% { opacity: 0; } }
-      @keyframes banner {
-        0% { opacity: 0; transform: scaleY(0.2); }
-        12% { opacity: 1; transform: none; }
-        72% { opacity: 1; }
-        100% { opacity: 0; }
-      }
+      #banner.show { animation: banner 1.3s ease both; }
+      @keyframes banner { 0%, 15% { opacity: 0; } 32%, 68% { opacity: 1; } 88%, 100% { opacity: 0; } }
 
       .bar {
         position: fixed;
@@ -170,7 +217,6 @@
         .back-label { display: none; }
         .bar { gap: 9px; padding: 12px 14px; }
       }
-      body.idle.menu-open .bar { opacity: 1; pointer-events: auto; }
 
       .scrim {
         position: fixed;
@@ -276,7 +322,18 @@
       /* The game-over card lets the field it ended on show through, and takes
          a full second to arrive. */
       #over { background: rgba(0,0,0,0.2); animation: over-in 1s ease both; }
-      #over .sheet { background: rgba(0,0,0,0.55); animation: none; }
+      #over .sheet {
+        width: var(--field-w, 100%);
+        max-width: 100%;
+        padding: 30px 26px 32px;
+        background: rgba(0,0,0,0.72);
+        animation: none;
+      }
+      #over .sheet-head { margin-bottom: 22px; }
+      #over h2 { font-size: 1.3rem; }
+      #over .sheet p { margin-bottom: 26px; }
+      #over .sheet .stat { font-size: 0.95rem; }
+      #over .sheet .action { padding: 15px 0; }
       #over.arriving { pointer-events: none; }
       #over .menu {
         display: inline-flex;
@@ -297,11 +354,9 @@
 
       @keyframes scrim-in { from { opacity: 0; } }
       @keyframes over-in { from { opacity: 0; } }
-      @keyframes banner-plain { 0%, 100% { opacity: 0; } 12%, 72% { opacity: 1; } }
       @keyframes sheet-in { from { opacity: 0; transform: translateY(8px) scale(0.97); } }
       @media (prefers-reduced-motion: reduce) {
         .scrim, .sheet { animation: none; }
-        #banner:not(.on-row).show { animation-name: banner-plain; }
       }
     </style>
   </head>
@@ -312,6 +367,8 @@
       <span id="hint">Drag to aim</span>
       <span id="score"><span>Level</span> <b id="level">1</b></span>
     </div>
+
+    <div id="tray"></div>
 
     <div id="banner" role="status"></div>
 
@@ -337,9 +394,9 @@
           </div>
           <label class="switch"><span>Gravity</span><input type="checkbox" id="gravity" /></label>
         </div>
-        <p class="lock-note" id="lock-note" hidden>Restart to change.</p>
+        <p class="lock-note" id="lock-note" hidden>Start over to change.</p>
         <button class="action" id="done-btn" type="button">Play</button>
-        <button class="plain" id="restart-btn" type="button">Restart</button>
+        <button class="plain" id="restart-btn" type="button">Start Over</button>
         <p class="build-line" data-build-info></p>
       </div>
     </div>
@@ -351,11 +408,11 @@
           <button class="menu" id="over-menu-btn" type="button" aria-label="Settings" aria-haspopup="dialog"><svg viewBox="0 0 24 18" aria-hidden="true" focusable="false"><line x1="2" y1="3" x2="22" y2="3"/><line x1="2" y1="9" x2="22" y2="9"/><line x1="2" y1="15" x2="22" y2="15"/></svg></button>
         </div>
         <p class="stat"><span>Level</span> <b id="over-level">1</b> <span>· Best</span> <b id="over-best">1</b></p>
+        <p id="over-save" hidden>Saved. Continue at level <b id="over-save-level">1</b>.</p>
         <button class="action" id="again-btn" type="button">Play Again</button>
       </div>
     </div>
 
-    <script src="../shared/autohide.js"></script>
     <script src="../shared/menu-icon.js"></script>
     <script type="module" src="./bent-bb.js"></script>
     <script src="../shared/build-footer.js"></script>
